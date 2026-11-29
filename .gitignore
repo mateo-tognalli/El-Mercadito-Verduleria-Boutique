@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Environment variables (contiene credenciales)
+.env
+
+# Build output
+dist/
+out/
+build/
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Backups locales (se guardan en Google Drive)
+backups/

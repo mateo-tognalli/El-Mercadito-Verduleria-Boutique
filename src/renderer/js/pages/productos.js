@@ -1,0 +1,274 @@
+// ============================================================
+// src/renderer/js/pages/productos.js
+// CRUD de Productos con barcode scanner
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.productos = {
+  proveedoresList: [],
+  filtros: {},
+  pagina: 1,
+  limite: 50,
+
+  render() {
+    return `
+      <div class="page-container">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                <polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Productos</h1>
+              <p class="page-subtitle">Catálogo y stock</p>
+            </div>
+          </div>
+          <div class="page-header-actions">
+            <button class="btn btn-secondary" id="btn-filter-stock">
+              ${App.icons.alertTriangle} Stock Crítico
+            </button>
+            <button class="btn btn-primary" id="btn-nuevo-producto">
+              ${App.icons.plus} Nuevo Producto
+            </button>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <div class="table-toolbar">
+            <div class="search-bar">
+              <span class="search-icon">${App.icons.search}</span>
+              <input type="text" id="search-productos" class="form-input"
+                     placeholder="Buscar por nombre o código de barras...">
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Producto</th>
+                <th>Proveedor</th>
+                <th class="text-right">Costo</th>
+                <th class="text-right">Precio</th>
+                <th class="text-right">Stock</th>
+                <th class="text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="productos-tbody">
+              <tr><td colspan="7" class="table-empty"><p>Cargando...</p></td></tr>
+            </tbody>
+          </table>
+          <div id="productos-pagination"></div>
+        </div>
+      </div>
+    `;
+  },
+
+  async init() {
+    // Precargar proveedores para el select del formulario
+    try {
+      this.proveedoresList = await window.api.proveedores.listar({});
+    } catch (e) {
+      this.proveedoresList = [];
+    }
+
+    await this.loadData();
+
+    // Buscar
+    let searchTimeout;
+    document.getElementById('search-productos').addEventListener('input', (e) => {
+      clearTimeout(searchTimeout);
+      searchTimeout = setTimeout(() => this.loadData({ busqueda: e.target.value }, true), 300);
+    });
+
+    // Nuevo producto
+    document.getElementById('btn-nuevo-producto').addEventListener('click', () => {
+      this.openForm();
+    });
+
+    // Filtrar stock crítico
+    this._filterStockCritico = false;
+    document.getElementById('btn-filter-stock').addEventListener('click', (e) => {
+      this._filterStockCritico = !this._filterStockCritico;
+      e.currentTarget.classList.toggle('btn-primary', this._filterStockCritico);
+      e.currentTarget.classList.toggle('btn-secondary', !this._filterStockCritico);
+      this.loadData({ stock_critico: this._filterStockCritico }, true);
+    });
+  },
+
+  async loadData(filtros = null, resetPagina = false) {
+    if (filtros !== null) this.filtros = filtros;
+    if (resetPagina) this.pagina = 1;
+
+    try {
+      const resultado = await window.api.productos.listar({
+        ...this.filtros,
+        pagina: this.pagina,
+        limite: this.limite,
+      });
+      const productos = resultado.items;
+      const tbody = document.getElementById('productos-tbody');
+
+      document.getElementById('productos-pagination').innerHTML = App.paginationHTML(resultado);
+      App.bindPagination('productos-pagination', (accion) => {
+        this.pagina += accion === 'next' ? 1 : -1;
+        this.loadData();
+      });
+
+      if (productos.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="table-empty"><p>No se encontraron productos</p></td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = productos.map(p => {
+        const stock = parseFloat(p.stock);
+        const stockMin = parseFloat(p.stock_minimo);
+        let stockClass = 'stock-ok';
+        if (stock <= 0) stockClass = 'stock-critical';
+        else if (stock <= stockMin) stockClass = 'stock-low';
+
+        return `
+          <tr>
+            <td><span class="font-mono" style="font-size:12px;">${p.codigo_barras || '<span class="text-muted">—</span>'}</span></td>
+            <td class="font-bold">${p.nombre}</td>
+            <td>${p.proveedor_nombre || '<span class="text-muted">—</span>'}</td>
+            <td class="text-right">${App.formatCurrency(p.costo)}</td>
+            <td class="text-right font-bold">${App.formatCurrency(p.precio_venta)}</td>
+            <td class="text-right">
+              <span class="${stockClass}">${stock.toFixed(1)}</span>
+            </td>
+            <td class="text-right">
+              <div class="table-actions" style="justify-content:flex-end;">
+                <button class="btn btn-ghost btn-sm" onclick="Pages.productos.openForm(${p.id})" title="Editar">
+                  ${App.icons.edit}
+                </button>
+                <button class="btn btn-ghost btn-sm" onclick="Pages.productos.deleteProducto(${p.id}, '${p.nombre.replace(/'/g, "\\'")}')" title="Eliminar">
+                  ${App.icons.trash}
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    } catch (error) {
+      Toast.error('Error al cargar productos: ' + error.message);
+    }
+  },
+
+  async openForm(id = null) {
+    let data = {
+      codigo_barras: '', nombre: '', costo: '', precio_venta: '',
+      stock: '', stock_minimo: '5', proveedor_id: '',
+    };
+
+    if (id) {
+      try {
+        data = await window.api.productos.obtener(id);
+      } catch (error) {
+        Toast.error('Error al cargar producto: ' + error.message);
+        return;
+      }
+    }
+
+    const proveedorOptions = this.proveedoresList.map(p =>
+      `<option value="${p.id}" ${p.id == data.proveedor_id ? 'selected' : ''}>${p.razon_social}</option>`
+    ).join('');
+
+    Modal.open({
+      title: id ? 'Editar Producto' : 'Nuevo Producto',
+      body: `
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Código de Barras / SKU</label>
+            <input type="text" id="form-codigo" class="form-input" value="${data.codigo_barras || ''}" placeholder="Escanear o escribir">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Proveedor</label>
+            <select id="form-proveedor" class="form-select">
+              <option value="">Sin proveedor</option>
+              ${proveedorOptions}
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nombre del Producto *</label>
+          <input type="text" id="form-nombre" class="form-input" value="${data.nombre || ''}" placeholder="Ej: Tomate Redondo">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Costo</label>
+            <input type="number" id="form-costo" class="form-input" value="${data.costo || ''}" placeholder="0.00" step="0.01" min="0">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Precio de Venta</label>
+            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta || ''}" placeholder="0.00" step="0.01" min="0">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Stock Actual</label>
+            <input type="number" id="form-stock" class="form-input" value="${data.stock || ''}" placeholder="0" step="0.1" min="0">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Stock Mínimo (alerta)</label>
+            <input type="number" id="form-stock-min" class="form-input" value="${data.stock_minimo || '5'}" placeholder="5" step="0.1" min="0">
+          </div>
+        </div>
+      `,
+      saveText: id ? 'Actualizar' : 'Crear Producto',
+      onSave: async () => {
+        const formData = {
+          codigo_barras: document.getElementById('form-codigo').value,
+          nombre: document.getElementById('form-nombre').value,
+          costo: document.getElementById('form-costo').value,
+          precio_venta: document.getElementById('form-precio').value,
+          stock: document.getElementById('form-stock').value,
+          stock_minimo: document.getElementById('form-stock-min').value,
+          proveedor_id: document.getElementById('form-proveedor').value || null,
+        };
+
+        if (!formData.nombre.trim()) {
+          Toast.warning('El nombre del producto es obligatorio.');
+          return;
+        }
+
+        Modal.setLoading(true);
+        try {
+          if (id) {
+            await window.api.productos.actualizar({ id, ...formData });
+            Toast.success('Producto actualizado correctamente.');
+          } else {
+            await window.api.productos.crear(formData);
+            Toast.success('Producto creado correctamente.');
+          }
+          Modal.close();
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+          Modal.setLoading(false);
+        }
+      },
+      onOpen: () => document.getElementById('form-codigo').focus(),
+    });
+  },
+
+  deleteProducto(id, nombre) {
+    Modal.confirm(
+      'Eliminar Producto',
+      `¿Estás seguro de eliminar <strong>${nombre}</strong>?`,
+      async () => {
+        try {
+          await window.api.productos.eliminar(id);
+          Toast.success('Producto eliminado.');
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+        }
+      },
+      'Eliminar'
+    );
+  },
+};

@@ -1,0 +1,77 @@
+{
+  "name": "el-mercadito-ventas",
+  "version": "1.0.0",
+  "description": "Sistema de Ventas y Gestión de Stock — El Mercadito Verdulería Boutique",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "seed": "node database/seed.js",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win"
+  },
+  "keywords": [
+    "electron",
+    "pos",
+    "ventas",
+    "stock"
+  ],
+  "author": "El Mercadito",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "@afipsdk/afip.js": "^1.3.0",
+    "dotenv": "^16.4.7",
+    "exceljs": "^4.4.0",
+    "mysql2": "^3.11.5",
+    "nodemailer": "^6.9.16",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.elmercadito.pos",
+    "productName": "El Mercadito POS",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/mysql",
+        "to": "mysql"
+      },
+      {
+        "from": "database",
+        "to": "database"
+      },
+      {
+        "from": "lista productos.csv",
+        "to": "lista productos.csv"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "src/renderer/assets/logo.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "El Mercadito POS"
+    }
+  }
+}

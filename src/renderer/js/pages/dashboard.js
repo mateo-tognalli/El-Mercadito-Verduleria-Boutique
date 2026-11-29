@@ -1,0 +1,172 @@
+// ============================================================
+// src/renderer/js/pages/dashboard.js
+// Dashboard con métricas, top productos y stock crítico
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.dashboard = {
+  render() {
+    return `
+      <div class="page-container">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
+                <rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Dashboard</h1>
+              <p class="page-subtitle">Resumen del negocio</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Métricas del día -->
+        <div class="metrics-grid" id="metrics-grid">
+          <div class="metric-card accent-green">
+            <div class="metric-label">Efectivo Hoy</div>
+            <div class="metric-value" id="metric-efectivo-dia">$ 0</div>
+            <div class="metric-sub" id="metric-efectivo-dia-qty">0 ventas</div>
+          </div>
+          <div class="metric-card accent-blue">
+            <div class="metric-label">Transferencia Hoy</div>
+            <div class="metric-value" id="metric-transferencia-dia">$ 0</div>
+            <div class="metric-sub" id="metric-transferencia-dia-qty">0 ventas</div>
+          </div>
+          <div class="metric-card accent-orange">
+            <div class="metric-label">Total Hoy</div>
+            <div class="metric-value" id="metric-total-dia">$ 0</div>
+            <div class="metric-sub">Todas las ventas del día</div>
+          </div>
+          <div class="metric-card accent-red">
+            <div class="metric-label">Total Mes</div>
+            <div class="metric-value" id="metric-total-mes">$ 0</div>
+            <div class="metric-sub" id="metric-total-mes-qty">0 ventas</div>
+          </div>
+        </div>
+
+        <!-- Grid inferior -->
+        <div class="dashboard-grid">
+          <!-- Top 5 productos -->
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">🏆 Top 5 Productos del Mes</span>
+            </div>
+            <div class="card-body" style="padding: 0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Producto</th>
+                    <th class="text-right">Vendidos</th>
+                    <th class="text-right">Facturado</th>
+                  </tr>
+                </thead>
+                <tbody id="top-productos-body">
+                  <tr><td colspan="4" class="table-empty"><p>Cargando...</p></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Stock crítico -->
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">⚠️ Stock Crítico</span>
+              <span class="badge badge-danger" id="stock-critico-count">0</span>
+            </div>
+            <div class="card-body" style="padding: 0;" id="stock-critico-list">
+              <div class="table-empty"><p>Cargando...</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
+  async init() {
+    try {
+      // Cargar todo en paralelo
+      const [ingresosDia, ingresosMes, topProductos, stockCritico] = await Promise.all([
+        window.api.reportes.ingresosDia(),
+        window.api.reportes.ingresosMes(),
+        window.api.reportes.topProductos(),
+        window.api.reportes.stockCritico(),
+      ]);
+
+      // Métricas del día
+      document.getElementById('metric-efectivo-dia').textContent =
+        App.formatCurrency(ingresosDia.Efectivo.total);
+      document.getElementById('metric-efectivo-dia-qty').textContent =
+        `${ingresosDia.Efectivo.cantidad_ventas} venta(s)`;
+
+      document.getElementById('metric-transferencia-dia').textContent =
+        App.formatCurrency(ingresosDia.Transferencia.total);
+      document.getElementById('metric-transferencia-dia-qty').textContent =
+        `${ingresosDia.Transferencia.cantidad_ventas} venta(s)`;
+
+      document.getElementById('metric-total-dia').textContent =
+        App.formatCurrency(ingresosDia.total_general);
+
+      // Métricas del mes
+      const totalMesQty = ingresosMes.Efectivo.cantidad_ventas + ingresosMes.Transferencia.cantidad_ventas;
+      document.getElementById('metric-total-mes').textContent =
+        App.formatCurrency(ingresosMes.total_general);
+      document.getElementById('metric-total-mes-qty').textContent =
+        `${totalMesQty} venta(s) en el mes`;
+
+      // Top 5 productos
+      const tbody = document.getElementById('top-productos-body');
+      if (topProductos.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" class="table-empty"><p>Sin ventas este mes</p></td></tr>';
+      } else {
+        tbody.innerHTML = topProductos.map((p, i) => `
+          <tr>
+            <td><span class="badge badge-primary">${i + 1}</span></td>
+            <td>
+              <div class="font-bold">${p.nombre}</div>
+              ${p.codigo_barras ? `<div class="text-muted" style="font-size:11px;">${p.codigo_barras}</div>` : ''}
+            </td>
+            <td class="text-right font-bold">${parseFloat(p.total_vendido).toFixed(1)}</td>
+            <td class="text-right text-primary font-bold">${App.formatCurrency(p.total_facturado)}</td>
+          </tr>
+        `).join('');
+      }
+
+      // Stock crítico
+      const stockList = document.getElementById('stock-critico-list');
+      document.getElementById('stock-critico-count').textContent = stockCritico.length;
+
+      if (stockCritico.length === 0) {
+        stockList.innerHTML = `
+          <div class="table-empty" style="padding: 32px;">
+            <p class="text-success">✓ Todos los productos tienen stock suficiente</p>
+          </div>`;
+      } else {
+        stockList.innerHTML = stockCritico.slice(0, 8).map(p => {
+          const isCritical = parseFloat(p.stock) <= 0;
+          return `
+            <div class="alert-item">
+              <div class="alert-icon ${isCritical ? 'danger' : 'warning'}">
+                ${isCritical ? '🔴' : '🟡'}
+              </div>
+              <div class="alert-info">
+                <div class="alert-title">${p.nombre}</div>
+                <div class="alert-desc">
+                  Stock: <strong class="${isCritical ? 'text-danger' : 'text-muted'}">${parseFloat(p.stock).toFixed(1)}</strong>
+                  / Mín: ${parseFloat(p.stock_minimo).toFixed(1)}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+    } catch (error) {
+      Toast.error('Error al cargar el dashboard: ' + error.message);
+    }
+  },
+};
