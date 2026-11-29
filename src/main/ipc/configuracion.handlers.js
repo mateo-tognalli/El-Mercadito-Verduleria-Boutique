@@ -1,117 +1,78 @@
-// ============================================================
-// src/main/ipc/configuracion.handlers.js
-// Handlers IPC para el módulo de Configuración del Sistema.
-// Soporta inserción automática (UPSERT) de claves nuevas y
-// selección de archivos/carpetas locales para modo multi-comercio.
-// ============================================================
-
 const { ipcMain, dialog } = require('electron');
-const path = require('path');
 const fs = require('fs');
 const { query } = require('../database');
-const { paths } = require('../paths');
+const cluster = require('../lan-cluster');
 
 function registerConfiguracionHandlers() {
-
-  // ── Obtener un valor de configuración por clave ────────────
   ipcMain.handle('config:obtener', async (_event, clave) => {
-    try {
-      const [rows] = await query(
-        'SELECT valor FROM configuracion WHERE clave = ?',
-        [clave]
-      );
-
-      if (rows.length === 0) {
-        return null;
-      }
-
-      return rows[0].valor;
-    } catch (error) {
-      console.error('[config:obtener]', error.message);
-      throw new Error(`Error al obtener configuración "${clave}": ${error.message}`);
-    }
+    const [rows] = await query('SELECT valor FROM configuracion WHERE clave = ? LIMIT 1', [clave]);
+    return rows[0]?.valor ?? '';
   });
 
-  // ── Obtener toda la configuración como objeto { clave: valor } ──
-  ipcMain.handle('config:obtenerTodas', async () => {
-    try {
-      const [rows] = await query('SELECT clave, valor FROM configuracion');
-      const config = {};
-      for (const row of rows) {
-        config[row.clave] = row.valor;
-      }
-      return config;
-    } catch (error) {
-      console.error('[config:obtenerTodas]', error.message);
-      throw new Error(`Error al obtener configuraciones: ${error.message}`);
-    }
-  });
-
-  // ── Actualizar o crear un valor de configuración (UPSERT) ──
   ipcMain.handle('config:actualizar', async (_event, { clave, valor }) => {
-    try {
-      if (!clave) {
-        throw new Error('La clave de configuración es requerida.');
-      }
-
-      const valorNormalizado = valor === undefined || valor === null ? '' : String(valor);
-
-      await query(
-        `INSERT INTO configuracion (clave, valor)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE valor = VALUES(valor)`,
-        [clave, valorNormalizado]
-      );
-
-      return { success: true };
-    } catch (error) {
-      console.error('[config:actualizar]', error.message);
-      throw new Error(`Error al actualizar configuración: ${error.message}`);
-    }
-  });
-
-  // ── Seleccionar carpeta nativa (ej. carpeta de Google Drive para backups) ──
-  ipcMain.handle('config:seleccionarCarpeta', async () => {
-    const result = await dialog.showOpenDialog({
-      title: 'Seleccionar carpeta de destino',
-      properties: ['openDirectory', 'createDirectory'],
-    });
-
-    if (result.canceled || result.filePaths.length === 0) {
-      return null;
-    }
-
-    return result.filePaths[0];
-  });
-
-  // ── Seleccionar y copiar logo del comercio a AppData (persistente) ──
-  ipcMain.handle('config:seleccionarLogo', async () => {
-    const result = await dialog.showOpenDialog({
-      title: 'Seleccionar logo del comercio',
-      properties: ['openFile'],
-      filters: [{ name: 'Imágenes', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-    });
-
-    if (result.canceled || result.filePaths.length === 0) {
-      return null;
-    }
-
-    const origen = result.filePaths[0];
-    const ext = path.extname(origen).toLowerCase();
-    const destino = path.join(paths.userData, `logo-comercio${ext}`);
-
-    fs.copyFileSync(origen, destino);
-
     await query(
-      `INSERT INTO configuracion (clave, valor)
-       VALUES ('ruta_logo', ?)
-       ON DUPLICATE KEY UPDATE valor = VALUES(valor)`,
-      [destino]
+      'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
+      [clave, valor == null ? '' : String(valor)]
     );
-
-    return destino;
+    cluster.notifyDataMutated('configuracion');
+    return { success: true };
   });
 
+  ipcMain.handle('config:obtenerTodas', async () => {
+    const [rows] = await query('SELECT clave, valor FROM configuracion');
+    const config = Object.fromEntries(rows.map((r) => [r.clave, r.valor]));
+    return {
+      ok: true,
+      config,
+      terminal: cluster.getClusterStatus(),
+    };
+  });
+
+  ipcMain.handle('config:guardar', async (_event, entries) => {
+    for (const [clave, valor] of Object.entries(entries || {})) {
+      await query(
+        'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
+        [clave, valor == null ? '' : String(valor)]
+      );
+    }
+    cluster.notifyDataMutated('configuracion');
+    return { ok: true };
+  });
+
+  ipcMain.handle('config:guardar-terminal', async (_event, { terminalName, ptoVtaArca }) => {
+    const updated = cluster.updateTerminalSettings({ terminalName, ptoVtaArca });
+    return { ok: true, terminal: updated };
+  });
+
+  ipcMain.handle('config:seleccionarCarpeta', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: 'Seleccionar carpeta de Backup',
+      properties: ['openDirectory'],
+    });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+    return { ok: true, folderPath: filePaths[0] };
+  });
+
+  ipcMain.handle('config:cargar-certificado-arca', async (_event, { tipo }) => {
+    const ext = tipo === 'key' ? ['key', 'pem'] : ['crt', 'pem'];
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: tipo === 'key' ? 'Seleccionar Clave Privada (.key)' : 'Seleccionar Certificado ARCA (.crt)',
+      properties: ['openFile'],
+      filters: [{ name: 'Certificados', extensions: ext }],
+    });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+
+    const contenido = fs.readFileSync(filePaths[0], 'utf8');
+    const claveDb = tipo === 'key' ? 'arca_key_pem' : 'arca_cert_pem';
+    await query(
+      'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
+      [claveDb, contenido]
+    );
+    cluster.notifyDataMutated('configuracion');
+    return { ok: true };
+  });
+
+  ipcMain.handle('cluster:estado', () => cluster.getClusterStatus());
 }
 
 module.exports = { registerConfiguracionHandlers };

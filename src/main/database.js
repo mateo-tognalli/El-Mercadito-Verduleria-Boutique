@@ -1,157 +1,161 @@
-// ============================================================
-// src/main/database.js
-// Pool de conexiones MySQL y funciones helper.
-// ============================================================
-
 const mysql = require('mysql2/promise');
+const cluster = require('./lan-cluster');
 
-let pool = null;
+class ResilientDatabase {
+  constructor() {
+    this.pool = null;
+    this.currentHost = null;
 
-/**
- * Inicializa el pool de conexiones MySQL.
- * Se llama una sola vez al arrancar la aplicación.
- */
-function initPool() {
-  if (pool) return pool;
+    this.query = this.query.bind(this);
+    this.execute = this.execute.bind(this);
+    this.getConnection = this.getConnection.bind(this);
+    this.withTransaction = this.withTransaction.bind(this);
+    this.calcularPaginacion = this.calcularPaginacion.bind(this);
+    this.queryPaginada = this.queryPaginada.bind(this);
+    this.initPool = this.initPool.bind(this);
+    this.testConnection = this.testConnection.bind(this);
+    this.closePool = this.closePool.bind(this);
 
-  // Respeta contraseña vacía ("") del motor embebido sin caer en fallback
-  const dbPassword =
-    process.env.DB_PASSWORD !== undefined ? process.env.DB_PASSWORD : '';
-
-  pool = mysql.createPool({
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: parseInt(process.env.DB_PORT, 10) || 3307,
-    user: process.env.DB_USER || 'root',
-    password: dbPassword,
-    database: process.env.DB_NAME || 'el_mercadito',
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0,
-    // Devolver fechas como strings (evita problemas de timezone)
-    dateStrings: true,
-  });
-
-  return pool;
-}
-
-/**
- * Obtiene el pool de conexiones.
- * Lanza error si no fue inicializado.
- */
-function getPool() {
-  if (!pool) {
-    throw new Error('El pool de MySQL no ha sido inicializado. Llamar a initPool() primero.');
+    cluster.on('master-changed', (connConfig) => {
+      this.rebuildPool(connConfig);
+    });
   }
-  return pool;
-}
 
-/**
- * Ejecuta una query parametrizada y devuelve los resultados.
- * Usa prepared statements para prevenir SQL injection.
- *
- * @param {string} sql - Query SQL con placeholders (?)
- * @param {Array} params - Parámetros para los placeholders
- * @returns {Promise<Array>} - [rows, fields]
- */
-async function query(sql, params = []) {
-  const p = getPool();
-  return p.execute(sql, params);
-}
-
-/**
- * Calcula los parámetros de paginación a partir de un objeto de filtros.
- * Es "opt-in": si no vienen `pagina` ni `limite`, devuelve null y el
- * handler debe comportarse como antes (sin paginar), para no romper a
- * quienes necesitan el listado completo (selects, búsquedas locales, etc).
- *
- * @param {Object} filtros - Filtros recibidos desde el renderer
- * @param {number} [defaultLimite=50]
- * @param {number} [maxLimite=200]
- * @returns {{pagina:number, limite:number, offset:number}|null}
- */
-function calcularPaginacion(filtros = {}, defaultLimite = 50, maxLimite = 200) {
-  if (filtros.pagina === undefined && filtros.limite === undefined) {
-    return null;
+  initPool() {
+    this.rebuildPool(cluster.getConnectionConfig());
   }
-  const pagina = Math.max(1, parseInt(filtros.pagina, 10) || 1);
-  const limite = Math.min(maxLimite, Math.max(1, parseInt(filtros.limite, 10) || defaultLimite));
-  const offset = (pagina - 1) * limite;
-  return { pagina, limite, offset };
-}
 
-/**
- * Ejecuta una query paginada: cuenta el total de registros que matchean
- * el WHERE y luego trae solo la página pedida (LIMIT/OFFSET).
- * `sqlBase` y `sqlConteo` deben incluir el WHERE ya armado (sin LIMIT).
- *
- * @param {string} sqlBase - SELECT ... FROM ... [WHERE ...] ORDER BY ...
- * @param {string} sqlConteo - SELECT COUNT(*) AS total FROM ... [WHERE ...]
- * @param {Array} params - Parámetros compartidos por ambas queries
- * @param {{pagina:number, limite:number, offset:number}} paginacion
- */
-async function queryPaginada(sqlBase, sqlConteo, params, paginacion) {
-  const [countRows] = await query(sqlConteo, params);
-  const total = countRows[0].total;
+  rebuildPool(connConfig) {
+    const oldPool = this.pool;
+    this.currentHost = connConfig.host;
 
-  // LIMIT/OFFSET van interpolados (ya sanitizados como enteros por calcularPaginacion)
-  const sql = `${sqlBase} LIMIT ${paginacion.limite} OFFSET ${paginacion.offset}`;
-  const [items] = await query(sql, params);
+    this.pool = mysql.createPool({
+      host: connConfig.host,
+      port: connConfig.port,
+      user: connConfig.user,
+      password: connConfig.password,
+      database: connConfig.database,
+      waitForConnections: true,
+      connectionLimit: 15,
+      queueLimit: 0,
+      connectTimeout: 3000,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 5000
+    });
 
-  return {
-    items,
-    total,
-    pagina: paginacion.pagina,
-    limite: paginacion.limite,
-    totalPaginas: Math.max(1, Math.ceil(total / paginacion.limite)),
-  };
-}
+    if (oldPool) {
+      oldPool.end().catch(() => {});
+    }
+  }
 
-/**
- * Obtiene una conexión individual del pool para usar en transacciones.
- * IMPORTANTE: Siempre llamar a connection.release() en el finally.
- *
- * @returns {Promise<mysql.PoolConnection>}
- */
-async function getConnection() {
-  const p = getPool();
-  return p.getConnection();
-}
+  getPool() {
+    if (!this.pool) {
+      this.rebuildPool(cluster.getConnectionConfig());
+    }
+    return this.pool;
+  }
 
-/**
- * Verifica que la conexión a MySQL funciona correctamente.
- * Se usa al arrancar la app para validar la configuración.
- *
- * @returns {Promise<boolean>}
- */
-async function testConnection() {
-  try {
-    const p = getPool();
-    const [rows] = await p.execute('SELECT 1 AS ok');
-    return rows[0].ok === 1;
-  } catch (error) {
-    console.error('Error al conectar con MySQL:', error.message);
-    return false;
+  async testConnection() {
+    try {
+      const [rows] = await this.query('SELECT 1 AS ok');
+      return rows[0]?.ok === 1;
+    } catch {
+      return false;
+    }
+  }
+
+  async closePool() {
+    if (this.pool) {
+      await this.pool.end().catch(() => {});
+      this.pool = null;
+    }
+  }
+
+  isNetworkFailure(err) {
+    const transientCodes = new Set([
+      'ECONNREFUSED',
+      'ETIMEDOUT',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      'PROTOCOL_CONNECTION_LOST',
+      'ER_SERVER_SHUTDOWN'
+    ]);
+    return transientCodes.has(err?.code);
+  }
+
+  async query(sql, params = []) {
+    return this.executeWithFailover(async (pool) => pool.query(sql, params));
+  }
+
+  async execute(sql, params = []) {
+    return this.executeWithFailover(async (pool) => pool.execute(sql, params));
+  }
+
+  async getConnection() {
+    return this.executeWithFailover(async (pool) => pool.getConnection());
+  }
+
+  async withTransaction(callback) {
+    return this.executeWithFailover(async (pool) => {
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const result = await callback(conn);
+        await conn.commit();
+        return result;
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+      } finally {
+        conn.release();
+      }
+    });
+  }
+
+  async executeWithFailover(operationFn, maxRetries = 4) {
+    let lastError;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        return await operationFn(this.getPool());
+      } catch (err) {
+        lastError = err;
+        if (!this.isNetworkFailure(err) || attempt === maxRetries) {
+          throw err;
+        }
+        if (cluster.role === 'SLAVE') {
+          cluster.triggerFailoverElection().catch(() => {});
+        }
+        await new Promise((r) => setTimeout(r, 1100));
+      }
+    }
+    throw lastError;
+  }
+
+  calcularPaginacion(filtros = {}) {
+    if (!filtros || (!filtros.pagina && !filtros.limite)) return null;
+    const pagina = Math.max(1, parseInt(filtros.pagina, 10) || 1);
+    const limite = Math.min(200, Math.max(1, parseInt(filtros.limite, 10) || 50));
+    const offset = (pagina - 1) * limite;
+    return { pagina, limite, offset };
+  }
+
+  async queryPaginada(dataSql, countSql, params, paginacion) {
+    const [[{ total }]] = await this.query(countSql, params);
+    const totalNum = Number(total) || 0;
+    const totalPaginas = Math.max(1, Math.ceil(totalNum / paginacion.limite));
+    const [items] = await this.query(`${dataSql} LIMIT ? OFFSET ?`, [
+      ...params,
+      paginacion.limite,
+      paginacion.offset
+    ]);
+    return {
+      items,
+      total: totalNum,
+      pagina: paginacion.pagina,
+      limite: paginacion.limite,
+      totalPaginas
+    };
   }
 }
 
-/**
- * Cierra el pool de conexiones de forma limpia.
- * Se llama al cerrar la aplicación.
- */
-async function closePool() {
-  if (pool) {
-    await pool.end();
-    pool = null;
-  }
-}
-
-module.exports = {
-  initPool,
-  getPool,
-  query,
-  calcularPaginacion,
-  queryPaginada,
-  getConnection,
-  testConnection,
-  closePool,
-};
+module.exports = new ResilientDatabase();

@@ -1,135 +1,280 @@
-// ============================================================
-// src/main/ipc/reportes.handlers.js
-// Handlers IPC para el módulo de Reportes (Dashboard).
-// ============================================================
-
-const { ipcMain } = require('electron');
+const { ipcMain, dialog } = require('electron');
+const ExcelJS = require('exceljs');
 const { query } = require('../database');
 
 function registerReportesHandlers() {
-
-  // ── Ingresos del día (desglosados por método de pago) ──────
+  // ── Handlers usados por el Dashboard ──────────────────────────
   ipcMain.handle('reportes:ingresos-dia', async () => {
-    try {
-      const [rows] = await query(
-        `SELECT
-           metodo_pago,
-           COUNT(*) AS cantidad_ventas,
-           COALESCE(SUM(total), 0) AS total
-         FROM ventas
-         WHERE DATE(fecha) = CURDATE()
-           AND deleted_at IS NULL
-         GROUP BY metodo_pago`
-      );
+    const [rows] = await query(`
+      SELECT
+        CASE WHEN LOWER(metodo_pago) = 'efectivo' THEN 'Efectivo' ELSE 'Transferencia' END AS grupo,
+        COUNT(*) AS cantidad_ventas,
+        COALESCE(SUM(total), 0) AS total
+      FROM ventas
+      WHERE DATE(fecha) = CURDATE()
+      GROUP BY grupo
+    `);
 
-      // Asegurar que siempre se devuelvan ambos métodos
-      const resultado = {
-        Efectivo: { cantidad_ventas: 0, total: 0 },
-        Transferencia: { cantidad_ventas: 0, total: 0 },
-        total_general: 0,
+    const res = {
+      Efectivo: { total: 0, cantidad_ventas: 0 },
+      Transferencia: { total: 0, cantidad_ventas: 0 },
+      total_general: 0,
+    };
+
+    for (const r of rows) {
+      res[r.grupo] = {
+        total: Number(r.total) || 0,
+        cantidad_ventas: Number(r.cantidad_ventas) || 0,
       };
-
-      for (const row of rows) {
-        resultado[row.metodo_pago] = {
-          cantidad_ventas: row.cantidad_ventas,
-          total: parseFloat(row.total),
-        };
-        resultado.total_general += parseFloat(row.total);
-      }
-
-      return resultado;
-    } catch (error) {
-      console.error('[reportes:ingresos-dia]', error.message);
-      throw new Error(`Error al obtener ingresos del día: ${error.message}`);
+      res.total_general += Number(r.total) || 0;
     }
+
+    return res;
   });
 
-  // ── Ingresos del mes en curso (desglosados por método) ─────
   ipcMain.handle('reportes:ingresos-mes', async () => {
-    try {
-      const [rows] = await query(
-        `SELECT
-           metodo_pago,
-           COUNT(*) AS cantidad_ventas,
-           COALESCE(SUM(total), 0) AS total
-         FROM ventas
-         WHERE YEAR(fecha) = YEAR(CURDATE())
-           AND MONTH(fecha) = MONTH(CURDATE())
-           AND deleted_at IS NULL
-         GROUP BY metodo_pago`
-      );
+    const [rows] = await query(`
+      SELECT
+        CASE WHEN LOWER(metodo_pago) = 'efectivo' THEN 'Efectivo' ELSE 'Transferencia' END AS grupo,
+        COUNT(*) AS cantidad_ventas,
+        COALESCE(SUM(total), 0) AS total
+      FROM ventas
+      WHERE YEAR(fecha) = YEAR(CURDATE()) AND MONTH(fecha) = MONTH(CURDATE())
+      GROUP BY grupo
+    `);
 
-      const resultado = {
-        Efectivo: { cantidad_ventas: 0, total: 0 },
-        Transferencia: { cantidad_ventas: 0, total: 0 },
-        total_general: 0,
+    const res = {
+      Efectivo: { total: 0, cantidad_ventas: 0 },
+      Transferencia: { total: 0, cantidad_ventas: 0 },
+      total_general: 0,
+    };
+
+    for (const r of rows) {
+      res[r.grupo] = {
+        total: Number(r.total) || 0,
+        cantidad_ventas: Number(r.cantidad_ventas) || 0,
       };
-
-      for (const row of rows) {
-        resultado[row.metodo_pago] = {
-          cantidad_ventas: row.cantidad_ventas,
-          total: parseFloat(row.total),
-        };
-        resultado.total_general += parseFloat(row.total);
-      }
-
-      return resultado;
-    } catch (error) {
-      console.error('[reportes:ingresos-mes]', error.message);
-      throw new Error(`Error al obtener ingresos del mes: ${error.message}`);
+      res.total_general += Number(r.total) || 0;
     }
+
+    return res;
   });
 
-  // ── Top 5 productos más vendidos (mes en curso) ────────────
   ipcMain.handle('reportes:top-productos', async () => {
-    try {
-      const [rows] = await query(
-        `SELECT
-           p.id,
-           p.nombre,
-           p.codigo_barras,
-           SUM(vd.cantidad) AS total_vendido,
-           SUM(vd.subtotal) AS total_facturado
-         FROM ventas_detalle vd
-         INNER JOIN ventas v ON vd.venta_id = v.id
-         INNER JOIN productos p ON vd.producto_id = p.id
-         WHERE YEAR(v.fecha) = YEAR(CURDATE())
-           AND MONTH(v.fecha) = MONTH(CURDATE())
-           AND v.deleted_at IS NULL
-         GROUP BY p.id, p.nombre, p.codigo_barras
-         ORDER BY total_vendido DESC
-         LIMIT 5`
-      );
-
-      return rows.map((row) => ({
-        ...row,
-        total_vendido: parseFloat(row.total_vendido),
-        total_facturado: parseFloat(row.total_facturado),
-      }));
-    } catch (error) {
-      console.error('[reportes:top-productos]', error.message);
-      throw new Error(`Error al obtener top productos: ${error.message}`);
-    }
+    const [rows] = await query(`
+      SELECT
+        p.nombre,
+        p.codigo_barras,
+        COALESCE(SUM(vd.cantidad), 0) AS total_vendido,
+        COALESCE(SUM(vd.subtotal), 0) AS total_facturado
+      FROM ventas_detalle vd
+      INNER JOIN ventas v ON v.id = vd.venta_id
+      INNER JOIN productos p ON p.id = vd.producto_id
+      WHERE YEAR(v.fecha) = YEAR(CURDATE()) AND MONTH(v.fecha) = MONTH(CURDATE())
+      GROUP BY p.id, p.nombre, p.codigo_barras
+      ORDER BY total_vendido DESC
+      LIMIT 5
+    `);
+    return rows;
   });
 
-  // ── Productos con stock crítico (stock <= stock_minimo) ────
   ipcMain.handle('reportes:stock-critico', async () => {
-    try {
-      const [rows] = await query(
-        `SELECT id, codigo_barras, nombre, stock, stock_minimo,
-                proveedor_nombre
-         FROM v_productos
-         WHERE stock <= stock_minimo
-         ORDER BY (stock / NULLIF(stock_minimo, 0)) ASC, nombre ASC`
-      );
-
-      return rows;
-    } catch (error) {
-      console.error('[reportes:stock-critico]', error.message);
-      throw new Error(`Error al obtener stock crítico: ${error.message}`);
-    }
+    const [rows] = await query(`
+      SELECT id, nombre, codigo_barras, stock, stock_minimo
+      FROM v_productos
+      WHERE stock <= stock_minimo
+      ORDER BY stock ASC, nombre ASC
+    `);
+    return rows;
   });
 
+  // ── Reporte Analítico Completo + Exportación Excel ────────────
+  ipcMain.handle('reportes:resumen', async (_event, { fechaDesde, fechaHasta, terminalId, metodoPago } = {}) => {
+    const conditions = ['1 = 1'];
+    const params = [];
+
+    if (fechaDesde) {
+      conditions.push('DATE(v.fecha) >= ?');
+      params.push(fechaDesde);
+    }
+    if (fechaHasta) {
+      conditions.push('DATE(v.fecha) <= ?');
+      params.push(fechaHasta);
+    }
+    if (terminalId && terminalId !== 'TODAS') {
+      conditions.push('v.terminal_id = ?');
+      params.push(terminalId);
+    }
+    if (metodoPago && metodoPago !== 'TODOS') {
+      conditions.push('v.metodo_pago = ?');
+      params.push(metodoPago);
+    }
+
+    const whereSql = conditions.join(' AND ');
+
+    const [[kpis]] = await query(
+      `SELECT
+        COUNT(DISTINCT v.id) AS cantidad_ventas,
+        COALESCE(SUM(v.subtotal), 0) AS facturacion_bruta,
+        COALESCE(SUM(v.total), 0) AS facturacion_neta,
+        COALESCE(AVG(v.total), 0) AS ticket_promedio
+       FROM ventas v
+       WHERE ${whereSql}`,
+      params
+    );
+
+    const [[rentabilidad]] = await query(
+      `SELECT
+        COALESCE(SUM(vd.costo_unitario * vd.cantidad), 0) AS costo_mercaderia
+       FROM ventas_detalle vd
+       INNER JOIN ventas v ON v.id = vd.venta_id
+       WHERE ${whereSql}`,
+      params
+    );
+
+    const [porMetodo] = await query(
+      `SELECT v.metodo_pago, COUNT(*) AS operaciones, COALESCE(SUM(v.total), 0) AS total
+       FROM ventas v
+       WHERE ${whereSql}
+       GROUP BY v.metodo_pago
+       ORDER BY total DESC`,
+      params
+    );
+
+    const [porTerminal] = await query(
+      `SELECT v.terminal_id, COUNT(*) AS operaciones, COALESCE(SUM(v.total), 0) AS total
+       FROM ventas v
+       WHERE ${whereSql}
+       GROUP BY v.terminal_id
+       ORDER BY total DESC`,
+      params
+    );
+
+    const [topProductos] = await query(
+      `SELECT
+        p.nombre AS producto_nombre,
+        SUM(vd.cantidad) AS unidades_vendidas,
+        SUM(vd.subtotal) AS ingresos,
+        SUM((vd.precio_unitario - vd.costo_unitario) * vd.cantidad) AS ganancia
+       FROM ventas_detalle vd
+       INNER JOIN ventas v ON v.id = vd.venta_id
+       INNER JOIN productos p ON p.id = vd.producto_id
+       WHERE ${whereSql}
+       GROUP BY p.id, p.nombre
+       ORDER BY unidades_vendidas DESC
+       LIMIT 15`,
+      params
+    );
+
+    const [[inventario]] = await query(
+      `SELECT
+        COALESCE(SUM(stock * costo), 0) AS valor_costo,
+        COALESCE(SUM(stock * precio_venta), 0) AS valor_venta
+       FROM v_productos`
+    );
+
+    const [terminalesDisponibles] = await query(
+      'SELECT DISTINCT terminal_id FROM ventas ORDER BY terminal_id ASC'
+    );
+
+    return {
+      ok: true,
+      kpis: {
+        cantidad_ventas: Number(kpis.cantidad_ventas) || 0,
+        facturacion_bruta: Number(kpis.facturacion_bruta) || 0,
+        facturacion_neta: Number(kpis.facturacion_neta) || 0,
+        ticket_promedio: Number(kpis.ticket_promedio) || 0,
+        costo_mercaderia: Number(rentabilidad.costo_mercaderia) || 0,
+        ganancia_neta: Number(
+          ((Number(kpis.facturacion_neta) || 0) - (Number(rentabilidad.costo_mercaderia) || 0)).toFixed(2)
+        ),
+      },
+      porMetodo,
+      porTerminal,
+      topProductos,
+      inventario,
+      terminales: terminalesDisponibles.map((t) => t.terminal_id),
+    };
+  });
+
+  ipcMain.handle('reportes:exportar-excel', async (_event, { fechaDesde, fechaHasta, terminalId, metodoPago } = {}) => {
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      title: 'Exportar Reporte de Ventas y Facturación',
+      defaultPath: `Reporte_Ventas_${fechaDesde || 'inicio'}_a_${fechaHasta || 'hoy'}.xlsx`,
+      filters: [{ name: 'Excel', extensions: ['xlsx'] }],
+    });
+
+    if (canceled || !filePath) return { ok: false, canceled: true };
+
+    const conditions = ['1 = 1'];
+    const params = [];
+
+    if (fechaDesde) {
+      conditions.push('DATE(v.fecha) >= ?');
+      params.push(fechaDesde);
+    }
+    if (fechaHasta) {
+      conditions.push('DATE(v.fecha) <= ?');
+      params.push(fechaHasta);
+    }
+    if (terminalId && terminalId !== 'TODAS') {
+      conditions.push('v.terminal_id = ?');
+      params.push(terminalId);
+    }
+    if (metodoPago && metodoPago !== 'TODOS') {
+      conditions.push('v.metodo_pago = ?');
+      params.push(metodoPago);
+    }
+
+    const [ventas] = await query(
+      `SELECT v.id, v.fecha, v.terminal_id, v.cliente_nombre, v.cliente_doc_nro,
+              v.metodo_pago, v.subtotal, v.interes_pct, v.descuento_pct, v.total,
+              v.pto_vta, v.cbte_tipo, v.cbte_nro, v.cae
+       FROM v_ventas v
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY v.fecha DESC`,
+      params
+    );
+
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Ventas y Facturación');
+
+    sheet.columns = [
+      { header: 'ID Venta', key: 'id', width: 10 },
+      { header: 'Fecha', key: 'fecha', width: 20 },
+      { header: 'Caja', key: 'terminal_id', width: 14 },
+      { header: 'Cliente', key: 'cliente_nombre', width: 25 },
+      { header: 'CUIT/DNI', key: 'cliente_doc_nro', width: 15 },
+      { header: 'Medio Pago', key: 'metodo_pago', width: 15 },
+      { header: 'Subtotal', key: 'subtotal', width: 14 },
+      { header: 'Total', key: 'total', width: 14 },
+      { header: 'Comprobante ARCA', key: 'comprobante', width: 22 },
+      { header: 'CAE', key: 'cae', width: 18 },
+    ];
+
+    sheet.getRow(1).font = { bold: true };
+
+    for (const v of ventas) {
+      const comp = v.cae
+        ? `Tipo ${v.cbte_tipo} ${String(v.pto_vta).padStart(4, '0')}-${String(v.cbte_nro).padStart(8, '0')}`
+        : 'Ticket Interno';
+      sheet.addRow({
+        id: v.id,
+        fecha: new Date(v.fecha).toLocaleString('es-AR'),
+        terminal_id: v.terminal_id,
+        cliente_nombre: v.cliente_nombre || 'Consumidor Final',
+        cliente_doc_nro: v.cliente_doc_nro || '0',
+        metodo_pago: v.metodo_pago,
+        subtotal: Number(v.subtotal),
+        total: Number(v.total),
+        comprobante: comp,
+        cae: v.cae || '-',
+      });
+    }
+
+    await workbook.xlsx.writeFile(filePath);
+    return { ok: true, filePath };
+  });
 }
 
 module.exports = { registerReportesHandlers };

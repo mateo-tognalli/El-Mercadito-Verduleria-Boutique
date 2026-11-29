@@ -5,21 +5,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com;">
+    content="default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;">
   <title>El Mercadito — Sistema de Ventas</title>
   <link rel="stylesheet" href="css/styles.css">
 </head>
 
 <body>
 
-  <!-- ═══ LOGIN (se muestra cuando no hay sesión) ═══ -->
   <div id="auth-view"></div>
 
-  <!-- ═══ APP LAYOUT (se muestra cuando hay sesión) ═══ -->
   <div id="app-view" class="hidden">
     <div class="app-layout">
 
-      <!-- ── SIDEBAR ──────────────────────────────────── -->
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-brand">
           <div class="sidebar-brand-icon"><img src="assets/logo.png" alt="El Mercadito Logo" class="sidebar-logo"></div>
@@ -120,6 +117,17 @@
               </span>
               Historial
             </button>
+            <button class="sidebar-nav-item" data-page="reportes">
+              <span class="nav-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                  stroke-linejoin="round">
+                  <line x1="18" y1="20" x2="18" y2="10" />
+                  <line x1="12" y1="20" x2="12" y2="4" />
+                  <line x1="6" y1="20" x2="6" y2="14" />
+                </svg>
+              </span>
+              Reportes
+            </button>
           </div>
 
           <div class="sidebar-nav-section">
@@ -139,6 +147,10 @@
         </nav>
 
         <div class="sidebar-footer">
+          <div id="cluster-status-badge"
+            style="font-size:11px; color:rgba(255,255,255,0.75); background:rgba(255,255,255,0.08); padding:6px 10px; border-radius:6px; margin-bottom:10px;">
+            🟢 Conectando red...
+          </div>
           <div class="sidebar-user">
             <div class="sidebar-user-avatar" id="user-avatar">A</div>
             <div class="sidebar-user-info">
@@ -158,24 +170,17 @@
         </div>
       </aside>
 
-      <!-- ── MAIN CONTENT ─────────────────────────────── -->
-      <main class="main-content" id="main-content">
-        <!-- Las páginas se renderizan aquí dinámicamente -->
-      </main>
+      <main class="main-content" id="main-content"></main>
 
     </div>
   </div>
 
-  <!-- ═══ TOAST CONTAINER ═══ -->
   <div class="toast-container" id="toast-container"></div>
 
-  <!-- ═══ SCRIPTS ═══ -->
-  <!-- Componentes -->
   <script src="js/components/toast.js"></script>
   <script src="js/components/modal.js"></script>
   <script src="js/components/barcode.js"></script>
 
-  <!-- Páginas -->
   <script src="js/pages/login.js"></script>
   <script src="js/pages/recuperar.js"></script>
   <script src="js/pages/dashboard.js"></script>
@@ -185,9 +190,9 @@
   <script src="js/pages/nueva-venta.js"></script>
   <script src="js/pages/historial.js"></script>
   <script src="js/pages/compras.js"></script>
+  <script src="js/pages/reportes.js"></script>
   <script src="js/pages/configuracion.js"></script>
 
-  <!-- App (debe ser el último) -->
   <script src="js/app.js"></script>
 
 </body>

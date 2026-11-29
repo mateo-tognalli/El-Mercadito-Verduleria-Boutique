@@ -23,3 +23,5 @@ npm-debug.log*
 
 # Backups locales (se guardan en Google Drive)
 backups/
+
+vendor/

@@ -1,0 +1,584 @@
+const dgram = require('dgram');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const EventEmitter = require('events');
+const mysql = require('mysql2/promise');
+const { app } = require('electron');
+const mysqlEmbedded = require('./mysql-embedded');
+
+const UDP_PORT = 41234;
+const CLUSTER_MAGIC = 'EL_MERCADITO_CLUSTER_V2';
+const HEARTBEAT_INTERVAL_MS = 1000;
+const FAILOVER_TIMEOUT_MS = 3500;
+const SYNC_INTERVAL_MS = 4000;
+
+const REPLICATED_TABLES = [
+  { name: 'usuarios', pk: 'id' },
+  { name: 'codigos_recuperacion', pk: 'id' },
+  { name: 'configuracion', pk: 'clave' },
+  { name: 'clientes', pk: 'id' },
+  { name: 'proveedores', pk: 'id' },
+  { name: 'productos', pk: 'id' },
+  { name: 'ventas', pk: 'id' },
+  { name: 'ventas_detalle', pk: 'id' },
+  { name: 'compras', pk: 'id' },
+  { name: 'compras_detalle', pk: 'id' },
+  { name: 'facturas_arca', pk: 'id' }
+];
+
+function formatLocalMysqlTimestamp(dateObj) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())} ${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}:${pad(dateObj.getSeconds())}`;
+}
+
+class LanClusterManager extends EventEmitter {
+  constructor() {
+    super();
+    this.configPath = path.join(app.getPath('userData'), 'terminal-node.json');
+    this.nodeIdentity = this.loadOrCreateIdentity();
+
+    this.role = 'INIT'; // 'INIT' | 'MASTER' | 'SLAVE' | 'ELECTION'
+    this.epoch = 1;
+    this.dataVersion = 0;
+
+    this.masterInfo = null;
+    this.lastMasterHeartbeat = 0;
+
+    this.socket = null;
+    this.heartbeatTimer = null;
+    this.watchdogTimer = null;
+    this.syncTimer = null;
+    this.isSyncing = false;
+    this.electionCandidates = new Map();
+    this.syncWatermarks = {};
+  }
+
+  loadOrCreateIdentity() {
+    if (fs.existsSync(this.configPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
+        if (parsed.nodeId && parsed.terminalName) return parsed;
+      } catch {}
+    }
+    const shortId = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const identity = {
+      nodeId: crypto.randomUUID(),
+      terminalName: `CAJA-${shortId}`,
+      ptoVtaArca: 1,
+      createdAt: Date.now()
+    };
+    fs.writeFileSync(this.configPath, JSON.stringify(identity, null, 2), 'utf8');
+    return identity;
+  }
+
+  updateTerminalSettings({ terminalName, ptoVtaArca }) {
+    if (terminalName && String(terminalName).trim()) {
+      this.nodeIdentity.terminalName = String(terminalName).trim().toUpperCase();
+    }
+    if (Number.isInteger(Number(ptoVtaArca)) && Number(ptoVtaArca) > 0) {
+      this.nodeIdentity.ptoVtaArca = Number(ptoVtaArca);
+    }
+    fs.writeFileSync(this.configPath, JSON.stringify(this.nodeIdentity, null, 2), 'utf8');
+    return this.nodeIdentity;
+  }
+
+  getLocalLanIPs() {
+    const interfaces = os.networkInterfaces();
+    const results = [];
+    for (const ifaceList of Object.values(interfaces)) {
+      for (const iface of ifaceList || []) {
+        if (iface.family === 'IPv4' && !iface.internal) {
+          results.push({
+            address: iface.address,
+            netmask: iface.netmask,
+            broadcast: this.computeBroadcast(iface.address, iface.netmask)
+          });
+        }
+      }
+    }
+    return results;
+  }
+
+  computeBroadcast(ip, mask) {
+    const ipParts = ip.split('.').map(Number);
+    const maskParts = mask.split('.').map(Number);
+    return ipParts.map((part, i) => (part | (~maskParts[i] & 255))).join('.');
+  }
+
+  getPrimaryLocalIp() {
+    const ips = this.getLocalLanIPs();
+    return ips.length > 0 ? ips[0].address : '127.0.0.1';
+  }
+
+  broadcastPacket(payload) {
+    if (!this.socket) return;
+    const message = Buffer.from(
+      JSON.stringify({
+        magic: CLUSTER_MAGIC,
+        senderId: this.nodeIdentity.nodeId,
+        terminalName: this.nodeIdentity.terminalName,
+        ...payload
+      })
+    );
+
+    const targets = new Set(['255.255.255.255']);
+    for (const iface of this.getLocalLanIPs()) {
+      targets.add(iface.broadcast);
+    }
+
+    for (const targetIp of targets) {
+      this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => {});
+    }
+  }
+
+  sendUnicast(targetIp, payload) {
+    if (!this.socket) return;
+    const message = Buffer.from(
+      JSON.stringify({
+        magic: CLUSTER_MAGIC,
+        senderId: this.nodeIdentity.nodeId,
+        terminalName: this.nodeIdentity.terminalName,
+        ...payload
+      })
+    );
+    this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => {});
+  }
+
+  async start(bootstrapSchemaCallback) {
+    this.bootstrapSchemaCallback = bootstrapSchemaCallback;
+
+    // 1. Iniciar MySQL local (Host si somos Master, o Réplica Caliente si somos Slave)
+    await mysqlEmbedded.start();
+    if (this.bootstrapSchemaCallback) {
+      await this.bootstrapSchemaCallback({
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName
+      });
+    }
+
+    this.dataVersion = await this.computeLocalDataVersion();
+
+    // 2. Abrir socket UDP con SO_REUSEADDR
+    await this.bindUdpSocket();
+
+    // 3. Descubrimiento automático en LAN
+    const discoveredMaster = await this.discoverExistingMaster(1800);
+
+    if (discoveredMaster) {
+      await this.becomeSlave(discoveredMaster);
+    } else {
+      await this.becomeMaster();
+    }
+
+    this.startWatchdog();
+    return this.getClusterStatus();
+  }
+
+  bindUdpSocket() {
+    return new Promise((resolve) => {
+      this.socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      this.socket.on('error', (err) => {
+        console.error('[LAN-CLUSTER] UDP Error:', err.message);
+      });
+      this.socket.on('message', (msg, rinfo) => this.handleUdpMessage(msg, rinfo));
+      this.socket.bind(UDP_PORT, '0.0.0.0', () => {
+        this.socket.setBroadcast(true);
+        resolve();
+      });
+    });
+  }
+
+  discoverExistingMaster(timeoutMs) {
+    return new Promise((resolve) => {
+      let bestMaster = null;
+
+      const onAnnounce = (masterData) => {
+        if (
+          !bestMaster ||
+          masterData.epoch > bestMaster.epoch ||
+          (masterData.epoch === bestMaster.epoch && masterData.dataVersion > bestMaster.dataVersion)
+        ) {
+          bestMaster = masterData;
+        }
+      };
+
+      this.on('_master_discovered', onAnnounce);
+
+      this.broadcastPacket({ type: 'DISCOVER' });
+      const retry = setTimeout(() => this.broadcastPacket({ type: 'DISCOVER' }), 600);
+
+      setTimeout(() => {
+        clearTimeout(retry);
+        this.removeListener('_master_discovered', onAnnounce);
+        resolve(bestMaster);
+      }, timeoutMs);
+    });
+  }
+
+  handleUdpMessage(rawMsg, rinfo) {
+    let msg;
+    try {
+      msg = JSON.parse(rawMsg.toString('utf8'));
+    } catch {
+      return;
+    }
+
+    if (msg.magic !== CLUSTER_MAGIC || msg.senderId === this.nodeIdentity.nodeId) return;
+
+    const senderIp = rinfo.address;
+
+    switch (msg.type) {
+      case 'DISCOVER': {
+        if (this.role === 'MASTER') {
+          this.sendUnicast(senderIp, {
+            type: 'MASTER_ANNOUNCE',
+            ip: this.getPrimaryLocalIp(),
+            port: mysqlEmbedded.port,
+            epoch: this.epoch,
+            dataVersion: this.dataVersion
+          });
+        }
+        break;
+      }
+
+      case 'MASTER_ANNOUNCE':
+      case 'HEARTBEAT': {
+        const incoming = {
+          nodeId: msg.senderId,
+          terminalName: msg.terminalName,
+          ip: senderIp,
+          port: msg.port || mysqlEmbedded.port,
+          epoch: msg.epoch || 1,
+          dataVersion: msg.dataVersion || 0
+        };
+
+        if (this.role === 'INIT') {
+          this.emit('_master_discovered', incoming);
+          return;
+        }
+
+        // Resolución anti Split-Brain
+        if (this.role === 'MASTER') {
+          const remoteWins =
+            incoming.epoch > this.epoch ||
+            (incoming.epoch === this.epoch && incoming.dataVersion > this.dataVersion) ||
+            (incoming.epoch === this.epoch &&
+              incoming.dataVersion === this.dataVersion &&
+              incoming.nodeId < this.nodeIdentity.nodeId);
+
+          if (remoteWins) {
+            console.warn(
+              `[LAN-CLUSTER] Split-brain resuelto: cediendo rol MASTER a ${incoming.terminalName} (${incoming.ip})`
+            );
+            this.syncWatermarks = {};
+            this.becomeSlave(incoming);
+          }
+          return;
+        }
+
+        if (!this.masterInfo || incoming.epoch >= this.masterInfo.epoch) {
+          const masterChanged = !this.masterInfo || this.masterInfo.ip !== incoming.ip;
+          this.masterInfo = incoming;
+          this.epoch = incoming.epoch;
+          this.lastMasterHeartbeat = Date.now();
+
+          if (masterChanged && this.role === 'SLAVE') {
+            this.syncWatermarks = {};
+            this.emit('master-changed', this.getConnectionConfig());
+          }
+        }
+        break;
+      }
+
+      case 'ELECTION_CANDIDATE': {
+        if (this.role === 'ELECTION') {
+          this.electionCandidates.set(msg.senderId, {
+            nodeId: msg.senderId,
+            terminalName: msg.terminalName,
+            ip: senderIp,
+            dataVersion: msg.dataVersion || 0,
+            createdAt: msg.createdAt || Number.MAX_SAFE_INTEGER
+          });
+        }
+        break;
+      }
+
+      case 'DATA_MUTATED': {
+        if (this.role === 'SLAVE') {
+          this.syncFromMaster().catch(() => {});
+        }
+        this.emit('remote-data-changed', msg.entity || 'all');
+        break;
+      }
+    }
+  }
+
+  async becomeMaster() {
+    this.role = 'MASTER';
+    this.epoch += 1;
+    this.dataVersion = await this.computeLocalDataVersion();
+
+    const localIp = this.getPrimaryLocalIp();
+    this.masterInfo = {
+      nodeId: this.nodeIdentity.nodeId,
+      terminalName: this.nodeIdentity.terminalName,
+      ip: localIp,
+      port: mysqlEmbedded.port,
+      epoch: this.epoch,
+      dataVersion: this.dataVersion
+    };
+
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = setInterval(async () => {
+      this.dataVersion = await this.computeLocalDataVersion();
+      this.broadcastPacket({
+        type: 'HEARTBEAT',
+        ip: this.getPrimaryLocalIp(),
+        port: mysqlEmbedded.port,
+        epoch: this.epoch,
+        dataVersion: this.dataVersion
+      });
+    }, HEARTBEAT_INTERVAL_MS);
+
+    this.broadcastPacket({
+      type: 'MASTER_ANNOUNCE',
+      ip: localIp,
+      port: mysqlEmbedded.port,
+      epoch: this.epoch,
+      dataVersion: this.dataVersion
+    });
+
+    console.log(`[LAN-CLUSTER] Nodo promovido a MASTER (Epoch ${this.epoch}) en ${localIp}`);
+    this.emit('master-changed', this.getConnectionConfig());
+  }
+
+  async becomeSlave(masterData) {
+    this.role = 'SLAVE';
+    this.masterInfo = masterData;
+    this.epoch = masterData.epoch;
+    this.lastMasterHeartbeat = Date.now();
+
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+
+    console.log(`[LAN-CLUSTER] Conectado como SLAVE al MASTER ${masterData.terminalName} (${masterData.ip})`);
+    this.emit('master-changed', this.getConnectionConfig());
+
+    await this.syncFromMaster().catch((err) =>
+      console.error('[LAN-CLUSTER] Error en sync inicial:', err.message)
+    );
+
+    if (this.syncTimer) clearInterval(this.syncTimer);
+    this.syncTimer = setInterval(() => {
+      this.syncFromMaster().catch(() => {});
+    }, SYNC_INTERVAL_MS);
+  }
+
+  startWatchdog() {
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = setInterval(() => {
+      if (this.role === 'SLAVE') {
+        const elapsed = Date.now() - this.lastMasterHeartbeat;
+        if (elapsed > FAILOVER_TIMEOUT_MS) {
+          console.warn(`[LAN-CLUSTER] Master no responde hace ${elapsed}ms. Iniciando elección de Failover...`);
+          this.triggerFailoverElection();
+        }
+      }
+    }, 800);
+  }
+
+  async triggerFailoverElection() {
+    if (this.role === 'ELECTION' || this.role === 'MASTER') return;
+    this.role = 'ELECTION';
+    this.electionCandidates.clear();
+
+    this.dataVersion = await this.computeLocalDataVersion();
+    const selfCandidate = {
+      nodeId: this.nodeIdentity.nodeId,
+      terminalName: this.nodeIdentity.terminalName,
+      ip: this.getPrimaryLocalIp(),
+      dataVersion: this.dataVersion,
+      createdAt: this.nodeIdentity.createdAt
+    };
+    this.electionCandidates.set(selfCandidate.nodeId, selfCandidate);
+
+    this.broadcastPacket({
+      type: 'ELECTION_CANDIDATE',
+      dataVersion: selfCandidate.dataVersion,
+      createdAt: selfCandidate.createdAt
+    });
+
+    await new Promise((r) => setTimeout(r, 900));
+
+    if (this.role !== 'ELECTION') return;
+
+    const candidates = Array.from(this.electionCandidates.values());
+    candidates.sort((a, b) => {
+      if (b.dataVersion !== a.dataVersion) return b.dataVersion - a.dataVersion;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      return a.nodeId.localeCompare(b.nodeId);
+    });
+
+    const winner = candidates[0];
+    if (winner && winner.nodeId === this.nodeIdentity.nodeId) {
+      await this.becomeMaster();
+    } else {
+      this.role = 'SLAVE';
+      this.lastMasterHeartbeat = Date.now();
+    }
+  }
+
+  async computeLocalDataVersion() {
+    let conn;
+    try {
+      conn = await mysql.createConnection({
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName
+      });
+      const [[row]] = await conn.query(`
+        SELECT
+          (SELECT COALESCE(MAX(id), 0) FROM ventas) * 1000000 +
+          (SELECT COALESCE(MAX(id), 0) FROM compras) * 10000 +
+          (SELECT COALESCE(MAX(id), 0) FROM productos) * 100 +
+          (SELECT COALESCE(MAX(id), 0) FROM facturas_arca) AS version
+      `);
+      return Number(row?.version || 0);
+    } catch {
+      return this.dataVersion;
+    } finally {
+      if (conn) await conn.end();
+    }
+  }
+
+  async syncFromMaster() {
+    if (this.role !== 'SLAVE' || !this.masterInfo || this.isSyncing) return;
+    this.isSyncing = true;
+
+    let remoteConn;
+    let localConn;
+    try {
+      remoteConn = await mysql.createConnection({
+        host: this.masterInfo.ip,
+        port: this.masterInfo.port,
+        user: mysqlEmbedded.lanUser,
+        password: mysqlEmbedded.lanPassword,
+        database: mysqlEmbedded.dbName,
+        connectTimeout: 2500
+      });
+
+      localConn = await mysql.createConnection({
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName
+      });
+
+      await localConn.query('SET FOREIGN_KEY_CHECKS = 0');
+
+      for (const table of REPLICATED_TABLES) {
+        const lastSync = this.syncWatermarks[table.name] || '1970-01-01 00:00:00';
+        const [rows] = await remoteConn.query(
+          `SELECT * FROM \`${table.name}\` WHERE updated_at >= ? ORDER BY updated_at ASC`,
+          [lastSync]
+        );
+
+        if (rows.length > 0) {
+          const columns = Object.keys(rows[0]);
+          const colList = columns.map((c) => `\`${c}\``).join(', ');
+          const placeholders = columns.map(() => '?').join(', ');
+          const updateClause = columns
+            .filter((c) => c !== table.pk)
+            .map((c) => `\`${c}\` = VALUES(\`${c}\`)`)
+            .join(', ');
+
+          const sql = `INSERT INTO \`${table.name}\` (${colList}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updateClause}`;
+
+          for (const row of rows) {
+            await localConn.query(sql, columns.map((c) => row[c]));
+          }
+
+          const maxUpdated = rows[rows.length - 1].updated_at;
+          if (maxUpdated) {
+            const safeOverlap = new Date(new Date(maxUpdated).getTime() - 2000);
+            this.syncWatermarks[table.name] = formatLocalMysqlTimestamp(safeOverlap);
+          }
+        }
+      }
+
+      await localConn.query('SET FOREIGN_KEY_CHECKS = 1');
+      this.dataVersion = await this.computeLocalDataVersion();
+    } finally {
+      if (remoteConn) await remoteConn.end().catch(() => {});
+      if (localConn) await localConn.end().catch(() => {});
+      this.isSyncing = false;
+    }
+  }
+
+  notifyDataMutated(entity = 'all') {
+    this.broadcastPacket({ type: 'DATA_MUTATED', entity });
+    if (this.role === 'SLAVE') {
+      this.syncFromMaster().catch(() => {});
+    }
+  }
+
+  getConnectionConfig() {
+    if (this.role === 'MASTER' || !this.masterInfo) {
+      return {
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName
+      };
+    }
+    return {
+      host: this.masterInfo.ip,
+      port: this.masterInfo.port,
+      user: mysqlEmbedded.lanUser,
+      password: mysqlEmbedded.lanPassword,
+      database: mysqlEmbedded.dbName
+    };
+  }
+
+  getClusterStatus() {
+    return {
+      nodeId: this.nodeIdentity.nodeId,
+      terminalName: this.nodeIdentity.terminalName,
+      ptoVtaArca: this.nodeIdentity.ptoVtaArca,
+      role: this.role,
+      epoch: this.epoch,
+      localIp: this.getPrimaryLocalIp(),
+      masterIp: this.masterInfo?.ip || this.getPrimaryLocalIp(),
+      masterTerminal: this.masterInfo?.terminalName || this.nodeIdentity.terminalName
+    };
+  }
+
+  async stop() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    if (this.syncTimer) clearInterval(this.syncTimer);
+    if (this.socket) {
+      try {
+        this.socket.close();
+      } catch {}
+    }
+  }
+}
+
+module.exports = new LanClusterManager();

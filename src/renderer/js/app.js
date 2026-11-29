@@ -1,29 +1,19 @@
-// ============================================================
-// src/renderer/js/app.js
-// Router principal, estado de autenticación y navegación.
-// Debe cargarse DESPUÉS de todos los componentes y páginas.
-// ============================================================
-
 const App = {
-  // Estado global
   user: null,
   currentPage: null,
 
-  // Referencias DOM
   authView: null,
   appView: null,
   mainContent: null,
 
-  // ── INICIALIZACIÓN ─────────────────────────────────────
   init() {
     this.authView = document.getElementById('auth-view');
     this.appView = document.getElementById('app-view');
     this.mainContent = document.getElementById('main-content');
 
-    // Event listeners de navegación
     this.setupNavigation();
+    this.setupClusterListeners();
 
-    // Verificar si hay sesión guardada
     const savedUser = sessionStorage.getItem('user');
     if (savedUser) {
       this.user = JSON.parse(savedUser);
@@ -33,7 +23,43 @@ const App = {
     }
   },
 
-  // ── AUTENTICACIÓN ──────────────────────────────────────
+  async setupClusterListeners() {
+    if (!window.api?.cluster) return;
+
+    const updateBadge = (status) => {
+      const badge = document.getElementById('cluster-status-badge');
+      if (!badge || !status) return;
+      const rolLabel = status.role === 'MASTER' ? 'SERVIDOR PRINCIPAL' : `CAJA (${status.masterTerminal})`;
+      badge.textContent = `🟢 ${status.terminalName} · ${rolLabel}`;
+    };
+
+    try {
+      const initialStatus = await window.api.cluster.estado();
+      updateBadge(initialStatus);
+    } catch {}
+
+    window.api.cluster.onCambioCluster((status) => {
+      updateBadge(status);
+      Toast.info(`Red LAN actualizada: ${status.terminalName} (${status.role})`);
+    });
+
+    window.api.cluster.onDatosActualizados((entity) => {
+      const pageObj = this.currentPage ? window.Pages[this.currentPage] : null;
+      if (!pageObj) return;
+
+      if (this.currentPage === 'nueva-venta' && pageObj.refreshProductosSilencioso) {
+        pageObj.refreshProductosSilencioso();
+      } else if (
+        ['dashboard', 'productos', 'clientes', 'proveedores', 'historial', 'reportes'].includes(this.currentPage) &&
+        typeof pageObj.loadData === 'function'
+      ) {
+        pageObj.loadData();
+      } else if (this.currentPage === 'dashboard' && typeof pageObj.init === 'function') {
+        pageObj.init();
+      }
+    });
+  },
+
   login(userData) {
     this.user = userData;
     sessionStorage.setItem('user', JSON.stringify(userData));
@@ -47,7 +73,6 @@ const App = {
     this.showAuth('login');
   },
 
-  // ── VISTAS ─────────────────────────────────────────────
   showAuth(page = 'login') {
     this.appView.classList.add('hidden');
     this.authView.classList.remove('hidden');
@@ -65,7 +90,6 @@ const App = {
     this.authView.classList.add('hidden');
     this.appView.classList.remove('hidden');
 
-    // Actualizar nombre de usuario en sidebar
     const displayName = document.getElementById('user-display-name');
     const avatar = document.getElementById('user-avatar');
     if (displayName && this.user) {
@@ -75,52 +99,41 @@ const App = {
       avatar.textContent = (this.user.nombre_completo || this.user.username).charAt(0).toUpperCase();
     }
 
-    // Navegar al dashboard
     this.navigate('dashboard');
   },
 
-  // ── NAVEGACIÓN ─────────────────────────────────────────
   navigate(pageName) {
-    // Verificar que la página existe
     if (!window.Pages[pageName]) {
       console.error(`Página "${pageName}" no encontrada.`);
       return;
     }
 
-    // Destruir página actual si tiene cleanup
     if (this.currentPage && window.Pages[this.currentPage]?.destroy) {
       window.Pages[this.currentPage].destroy();
     }
 
     this.currentPage = pageName;
 
-    // Actualizar sidebar activo
-    document.querySelectorAll('.sidebar-nav-item').forEach(item => {
+    document.querySelectorAll('.sidebar-nav-item').forEach((item) => {
       item.classList.toggle('active', item.dataset.page === pageName);
     });
 
-    // Renderizar la nueva página
     this.mainContent.innerHTML = window.Pages[pageName].render();
-
-    // Scroll al top
     this.mainContent.scrollTop = 0;
 
-    // Inicializar la página (cargar datos, event listeners)
     if (window.Pages[pageName].init) {
       window.Pages[pageName].init();
     }
   },
 
   setupNavigation() {
-    // Click en los items del sidebar
-    document.querySelectorAll('.sidebar-nav-item[data-page]').forEach(item => {
+    document.querySelectorAll('.sidebar-nav-item[data-page]').forEach((item) => {
       item.addEventListener('click', () => {
         const page = item.dataset.page;
         if (page) this.navigate(page);
       });
     });
 
-    // Botón de logout
     document.getElementById('btn-logout')?.addEventListener('click', () => {
       Modal.confirm(
         'Cerrar Sesión',
@@ -130,7 +143,6 @@ const App = {
     });
   },
 
-  // ── HELPERS ────────────────────────────────────────────
   formatCurrency(amount) {
     const num = parseFloat(amount) || 0;
     return '$ ' + num.toLocaleString('es-AR', {
@@ -161,9 +173,6 @@ const App = {
     });
   },
 
-  // ── PAGINACIÓN ──────────────────────────────────────────
-  // Genera el HTML de controles de paginación (Anterior/Siguiente).
-  // `estado` = { pagina, totalPaginas, total } devuelto por los listar() paginados.
   paginationHTML(estado) {
     const { pagina, totalPaginas, total } = estado;
     if (!totalPaginas || totalPaginas <= 1) return '';
@@ -178,16 +187,14 @@ const App = {
     `;
   },
 
-  // Ata los botones Anterior/Siguiente dentro del contenedor indicado.
   bindPagination(containerId, onChange) {
     const container = document.getElementById(containerId);
     if (!container) return;
-    container.querySelectorAll('[data-page-action]').forEach(btn => {
+    container.querySelectorAll('[data-page-action]').forEach((btn) => {
       btn.addEventListener('click', () => onChange(btn.dataset.pageAction));
     });
   },
 
-  // SVG Icons helper (para uso en pages que generan HTML dinámico)
   icons: {
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
@@ -203,8 +210,5 @@ const App = {
   },
 };
 
-// Namespace para páginas (cada archivo de página se registra aquí)
 window.Pages = window.Pages || {};
-
-// Inicializar cuando el DOM esté listo
 document.addEventListener('DOMContentLoaded', () => App.init());

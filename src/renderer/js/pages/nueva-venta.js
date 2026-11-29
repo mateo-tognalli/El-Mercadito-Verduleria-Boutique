@@ -1,8 +1,3 @@
-// ============================================================
-// src/renderer/js/pages/nueva-venta.js
-// Punto de Venta (POS) con búsqueda y lector de barras
-// ============================================================
-
 window.Pages = window.Pages || {};
 
 window.Pages['nueva-venta'] = {
@@ -11,6 +6,7 @@ window.Pages['nueva-venta'] = {
   allProductos: [],
   interesPct: 0,
   descuentoPct: 0,
+  uuidOperacionActual: null,
 
   render() {
     return `
@@ -31,7 +27,6 @@ window.Pages['nueva-venta'] = {
         </div>
 
         <div class="pos-layout">
-          <!-- Lado izquierdo: Búsqueda y lista de productos -->
           <div class="pos-products">
             <div class="pos-search">
               <div class="search-bar" style="max-width:100%;">
@@ -45,7 +40,6 @@ window.Pages['nueva-venta'] = {
             </div>
           </div>
 
-          <!-- Lado derecho: Carrito -->
           <div class="pos-cart">
             <div class="pos-cart-header">
               🛒 Carrito <span id="cart-count" class="badge badge-primary" style="margin-left:8px;">0</span>
@@ -61,12 +55,10 @@ window.Pages['nueva-venta'] = {
             </div>
 
             <div class="pos-cart-footer">
-              <!-- ── Sección Totales ── -->
               <div class="pos-totales-section">
                 <div class="pos-totales-title">Totales</div>
 
                 <div class="pos-totales-body">
-                  <!-- Columna izquierda: inputs de Int. y Desc. -->
                   <div class="pos-totales-inputs">
                     <div class="pos-totales-input-group">
                       <label class="pos-totales-input-label">Int. %</label>
@@ -78,7 +70,6 @@ window.Pages['nueva-venta'] = {
                     </div>
                   </div>
 
-                  <!-- Columna derecha: desglose de totales -->
                   <div class="pos-totales-breakdown">
                     <div class="pos-totales-row">
                       <span class="pos-totales-label">SubTotal</span>
@@ -128,38 +119,32 @@ window.Pages['nueva-venta'] = {
     this.metodoPago = 'Efectivo';
     this.interesPct = 0;
     this.descuentoPct = 0;
+    this.uuidOperacionActual = crypto.randomUUID();
 
-    // Cargar productos
-    try {
-      this.allProductos = await window.api.productos.listar({});
-      this.renderProductList(this.allProductos);
-    } catch (e) {
-      Toast.error('Error al cargar productos: ' + e.message);
-    }
+    await this.refreshProductosSilencioso();
 
-    // Búsqueda
     const searchInput = document.getElementById('pos-search-input');
     let searchTimeout;
     searchInput.addEventListener('input', (e) => {
       clearTimeout(searchTimeout);
       const query = e.target.value.toLowerCase().trim();
       searchTimeout = setTimeout(() => {
-        const filtered = this.allProductos.filter(p =>
-          p.nombre.toLowerCase().includes(query) ||
-          (p.codigo_barras && p.codigo_barras.toLowerCase().includes(query))
+        const filtered = this.allProductos.filter(
+          (p) =>
+            p.nombre.toLowerCase().includes(query) ||
+            (p.codigo_barras && p.codigo_barras.toLowerCase().includes(query))
         );
         this.renderProductList(filtered);
       }, 200);
     });
 
-    // Enter en búsqueda → buscar por código de barras exacto
-    searchInput.addEventListener('keydown', async (e) => {
+    searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         const code = searchInput.value.trim();
         if (!code) return;
 
-        const producto = this.allProductos.find(p => p.codigo_barras === code);
+        const producto = this.allProductos.find((p) => p.codigo_barras === code);
         if (producto) {
           this.addToCart(producto);
           searchInput.value = '';
@@ -171,9 +156,8 @@ window.Pages['nueva-venta'] = {
       }
     });
 
-    // Barcode scanner
     BarcodeScanner.start((code) => {
-      const producto = this.allProductos.find(p => p.codigo_barras === code);
+      const producto = this.allProductos.find((p) => p.codigo_barras === code);
       if (producto) {
         this.addToCart(producto);
         Toast.success(`${producto.nombre} agregado al carrito.`);
@@ -182,7 +166,6 @@ window.Pages['nueva-venta'] = {
       }
     });
 
-    // Interés y Descuento inputs
     const interesInput = document.getElementById('pos-interes');
     const descuentoInput = document.getElementById('pos-descuento');
 
@@ -196,12 +179,26 @@ window.Pages['nueva-venta'] = {
       this.updateTotales();
     });
 
-    // Métodos de pago
     document.getElementById('pay-efectivo').addEventListener('click', () => this.setPaymentMethod('Efectivo'));
     document.getElementById('pay-transferencia').addEventListener('click', () => this.setPaymentMethod('Transferencia'));
-
-    // Cobrar
     document.getElementById('btn-cobrar').addEventListener('click', () => this.confirmarVenta());
+  },
+
+  async refreshProductosSilencioso() {
+    try {
+      this.allProductos = await window.api.productos.listar({});
+      const query = document.getElementById('pos-search-input')?.value?.toLowerCase().trim() || '';
+      const filtered = query
+        ? this.allProductos.filter(
+            (p) =>
+              p.nombre.toLowerCase().includes(query) ||
+              (p.codigo_barras && p.codigo_barras.toLowerCase().includes(query))
+          )
+        : this.allProductos;
+      this.renderProductList(filtered);
+    } catch (e) {
+      Toast.error('Error al cargar productos: ' + e.message);
+    }
   },
 
   destroy() {
@@ -210,52 +207,58 @@ window.Pages['nueva-venta'] = {
 
   renderProductList(productos) {
     const container = document.getElementById('pos-product-list');
+    if (!container) return;
 
     if (productos.length === 0) {
       container.innerHTML = '<div class="table-empty" style="padding:40px;"><p>Sin resultados</p></div>';
       return;
     }
 
-    container.innerHTML = productos.map(p => {
-      const stock = parseFloat(p.stock);
-      const disabled = stock <= 0 ? 'style="opacity:0.5;pointer-events:none;"' : '';
+    container.innerHTML = productos
+      .map((p) => {
+        const stock = parseFloat(p.stock);
+        const disabled = stock <= 0 ? 'style="opacity:0.5;pointer-events:none;"' : '';
 
-      return `
-        <div class="pos-product-item" ${disabled} onclick="Pages['nueva-venta'].addToCart(${JSON.stringify(p).replace(/"/g, '&quot;')})">
-          <div class="pos-product-info">
-            <div class="pos-product-name">${p.nombre}</div>
-            <div class="pos-product-code">${p.codigo_barras || 'Sin código'}</div>
+        return `
+          <div class="pos-product-item" ${disabled} onclick="Pages['nueva-venta'].addToCart(${JSON.stringify(p).replace(/"/g, '&quot;')})">
+            <div class="pos-product-info">
+              <div class="pos-product-name">${p.nombre}</div>
+              <div class="pos-product-code">${p.codigo_barras || 'Sin código'}</div>
+            </div>
+            <div class="pos-product-stock ${stock <= 0 ? 'text-danger' : 'text-muted'}">
+              Stock: ${stock.toFixed(1)}
+            </div>
+            <div class="pos-product-price">${App.formatCurrency(p.precio_venta)}</div>
           </div>
-          <div class="pos-product-stock ${stock <= 0 ? 'text-danger' : 'text-muted'}">
-            Stock: ${stock.toFixed(1)}
-          </div>
-          <div class="pos-product-price">${App.formatCurrency(p.precio_venta)}</div>
-        </div>
-      `;
-    }).join('');
+        `;
+      })
+      .join('');
   },
 
   addToCart(producto) {
-    const existing = this.cart.find(item => item.producto_id === producto.id);
+    const liveProd = this.allProductos.find((p) => p.id === producto.id) || producto;
+    const stockDisponible = parseFloat(liveProd.stock);
+    const existing = this.cart.find((item) => item.producto_id === liveProd.id);
 
     if (existing) {
       const newQty = existing.cantidad + 1;
-      if (newQty > parseFloat(producto.stock)) {
-        Toast.warning(`Stock insuficiente para "${producto.nombre}".`);
+      if (newQty > stockDisponible) {
+        Toast.warning(`Stock insuficiente para "${liveProd.nombre}".`);
         return;
       }
       existing.cantidad = newQty;
+      existing.stock_disponible = stockDisponible;
     } else {
-      if (parseFloat(producto.stock) <= 0) {
-        Toast.warning(`"${producto.nombre}" no tiene stock.`);
+      if (stockDisponible <= 0) {
+        Toast.warning(`"${liveProd.nombre}" no tiene stock.`);
         return;
       }
       this.cart.push({
-        producto_id: producto.id,
-        nombre: producto.nombre,
-        precio_unitario: parseFloat(producto.precio_venta),
+        producto_id: liveProd.id,
+        nombre: liveProd.nombre,
+        precio_unitario: parseFloat(liveProd.precio_venta),
         cantidad: 1,
-        stock_disponible: parseFloat(producto.stock),
+        stock_disponible: stockDisponible,
       });
     }
 
@@ -263,12 +266,12 @@ window.Pages['nueva-venta'] = {
   },
 
   updateCartQty(productoId, delta) {
-    const item = this.cart.find(i => i.producto_id === productoId);
+    const item = this.cart.find((i) => i.producto_id === productoId);
     if (!item) return;
 
     const newQty = item.cantidad + delta;
     if (newQty <= 0) {
-      this.cart = this.cart.filter(i => i.producto_id !== productoId);
+      this.cart = this.cart.filter((i) => i.producto_id !== productoId);
     } else if (newQty > item.stock_disponible) {
       Toast.warning('Stock insuficiente.');
       return;
@@ -280,16 +283,12 @@ window.Pages['nueva-venta'] = {
   },
 
   removeFromCart(productoId) {
-    this.cart = this.cart.filter(i => i.producto_id !== productoId);
+    this.cart = this.cart.filter((i) => i.producto_id !== productoId);
     this.renderCart();
   },
 
-  /**
-   * Calcula los totales del carrito.
-   * Devuelve { subtotal, interesAmount, totalConInteres, descuentoAmount, totalFinal }
-   */
   calcularTotales() {
-    const subtotal = this.cart.reduce((sum, item) => sum + (item.cantidad * item.precio_unitario), 0);
+    const subtotal = this.cart.reduce((sum, item) => sum + item.cantidad * item.precio_unitario, 0);
     const interesAmount = subtotal * (this.interesPct / 100);
     const totalConInteres = subtotal + interesAmount;
     const descuentoAmount = totalConInteres * (this.descuentoPct / 100);
@@ -298,9 +297,6 @@ window.Pages['nueva-venta'] = {
     return { subtotal, interesAmount, totalConInteres, descuentoAmount, totalFinal };
   },
 
-  /**
-   * Actualiza la sección de Totales en el DOM.
-   */
   updateTotales() {
     const { subtotal, interesAmount, totalConInteres, descuentoAmount, totalFinal } = this.calcularTotales();
 
@@ -336,26 +332,28 @@ window.Pages['nueva-venta'] = {
       return;
     }
 
-    container.innerHTML = this.cart.map(item => {
-      const subtotal = item.cantidad * item.precio_unitario;
-      return `
-        <div class="pos-cart-item">
-          <div class="pos-cart-item-info">
-            <div class="pos-cart-item-name">${item.nombre}</div>
-            <div class="pos-cart-item-price">${App.formatCurrency(item.precio_unitario)} c/u</div>
+    container.innerHTML = this.cart
+      .map((item) => {
+        const subtotal = item.cantidad * item.precio_unitario;
+        return `
+          <div class="pos-cart-item">
+            <div class="pos-cart-item-info">
+              <div class="pos-cart-item-name">${item.nombre}</div>
+              <div class="pos-cart-item-price">${App.formatCurrency(item.precio_unitario)} c/u</div>
+            </div>
+            <div class="pos-cart-qty">
+              <button onclick="Pages['nueva-venta'].updateCartQty(${item.producto_id}, -1)">−</button>
+              <span>${item.cantidad}</span>
+              <button onclick="Pages['nueva-venta'].updateCartQty(${item.producto_id}, 1)">+</button>
+            </div>
+            <div class="pos-cart-item-subtotal">${App.formatCurrency(subtotal)}</div>
+            <button class="pos-cart-item-remove" onclick="Pages['nueva-venta'].removeFromCart(${item.producto_id})">
+              ${App.icons.x}
+            </button>
           </div>
-          <div class="pos-cart-qty">
-            <button onclick="Pages['nueva-venta'].updateCartQty(${item.producto_id}, -1)">−</button>
-            <span>${item.cantidad}</span>
-            <button onclick="Pages['nueva-venta'].updateCartQty(${item.producto_id}, 1)">+</button>
-          </div>
-          <div class="pos-cart-item-subtotal">${App.formatCurrency(subtotal)}</div>
-          <button class="pos-cart-item-remove" onclick="Pages['nueva-venta'].removeFromCart(${item.producto_id})">
-            ${App.icons.x}
-          </button>
-        </div>
-      `;
-    }).join('');
+        `;
+      })
+      .join('');
 
     countEl.textContent = this.cart.length;
     cobrarBtn.disabled = false;
@@ -364,7 +362,7 @@ window.Pages['nueva-venta'] = {
 
   setPaymentMethod(method) {
     this.metodoPago = method;
-    document.querySelectorAll('.pos-payment-btn').forEach(btn => {
+    document.querySelectorAll('.pos-payment-btn').forEach((btn) => {
       btn.classList.toggle('selected', btn.dataset.method === method);
     });
   },
@@ -372,9 +370,8 @@ window.Pages['nueva-venta'] = {
   async confirmarVenta() {
     if (this.cart.length === 0) return;
 
-    const { subtotal, interesAmount, totalConInteres, descuentoAmount, totalFinal } = this.calcularTotales();
+    const { subtotal, interesAmount, descuentoAmount, totalFinal } = this.calcularTotales();
 
-    // Construir tabla de productos para el modal
     const itemsTableHTML = `
       <table style="width:100%; margin-bottom:12px;">
         <thead>
@@ -386,19 +383,20 @@ window.Pages['nueva-venta'] = {
           </tr>
         </thead>
         <tbody>
-          ${this.cart.map(item => {
-            const sub = item.cantidad * item.precio_unitario;
-            return `<tr>
-              <td>${item.nombre}</td>
-              <td style="text-align:right;">${item.cantidad}</td>
-              <td style="text-align:right;">${App.formatCurrency(item.precio_unitario)}</td>
-              <td style="text-align:right;font-weight:600;">${App.formatCurrency(sub)}</td>
-            </tr>`;
-          }).join('')}
+          ${this.cart
+            .map((item) => {
+              const sub = item.cantidad * item.precio_unitario;
+              return `<tr>
+                <td>${item.nombre}</td>
+                <td style="text-align:right;">${item.cantidad}</td>
+                <td style="text-align:right;">${App.formatCurrency(item.precio_unitario)}</td>
+                <td style="text-align:right;font-weight:600;">${App.formatCurrency(sub)}</td>
+              </tr>`;
+            })
+            .join('')}
         </tbody>
       </table>`;
 
-    // Construir desglose de totales
     let totalesHTML = `
       <div style="border-top:2px solid var(--border); padding-top:10px; margin-top:4px;">
         <div class="pos-modal-totales">
@@ -445,6 +443,17 @@ window.Pages['nueva-venta'] = {
         </div>
         ${itemsTableHTML}
         ${totalesHTML}
+        <div class="form-row mt-2" style="background:var(--bg); padding:12px; border-radius:8px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label">CUIT / DNI Receptor (Opcional ARCA)</label>
+            <input type="text" id="modal-doc-nro" class="form-input" placeholder="0 = Consumidor Final">
+          </div>
+          <div class="form-group" style="margin-bottom:0; display:flex; align-items:flex-end;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; padding-bottom:10px;">
+              <input type="checkbox" id="modal-emitir-arca"> Emitir Factura Electrónica ARCA
+            </label>
+          </div>
+        </div>
       `,
       saveText: 'Realizar Venta',
       saveClass: 'btn-primary',
@@ -452,13 +461,22 @@ window.Pages['nueva-venta'] = {
         try {
           Modal.setLoading(true);
 
+          const docNroRaw = (document.getElementById('modal-doc-nro')?.value || '').replace(/\D/g, '');
+          const emitirArca = Boolean(document.getElementById('modal-emitir-arca')?.checked);
+          let docTipo = 99;
+          if (docNroRaw.length === 11) docTipo = 80;
+          else if (docNroRaw.length >= 7) docTipo = 96;
+
           const ventaData = {
+            uuid_operacion: this.uuidOperacionActual,
             cliente_id: null,
+            cliente_doc_tipo: docTipo,
+            cliente_doc_nro: docNroRaw || '0',
             metodo_pago: this.metodoPago,
             subtotal,
             interes_pct: this.interesPct,
             descuento_pct: this.descuentoPct,
-            items: this.cart.map(item => ({
+            items: this.cart.map((item) => ({
               producto_id: item.producto_id,
               cantidad: item.cantidad,
               precio_unitario: item.precio_unitario,
@@ -467,28 +485,31 @@ window.Pages['nueva-venta'] = {
 
           const result = await window.api.ventas.crear(ventaData);
 
+          if (emitirArca) {
+            const arcaRes = await window.api.arca.emitirFactura({ ventaId: result.id });
+            if (!arcaRes.ok) {
+              Toast.warning(`Venta #${result.id} guardada, pero ARCA respondió: ${arcaRes.error}`);
+            } else {
+              Toast.success(`Factura ARCA autorizada (CAE: ${arcaRes.factura.cae})`);
+            }
+          }
+
           Modal.close();
           Toast.success(`¡Venta #${result.id} registrada! Total: ${App.formatCurrency(result.total)}`);
 
-          // Resetear el carrito y los porcentajes
           this.cart = [];
           this.interesPct = 0;
           this.descuentoPct = 0;
+          this.uuidOperacionActual = crypto.randomUUID();
           this.renderCart();
 
-          // Resetear inputs
           const interesInput = document.getElementById('pos-interes');
           const descuentoInput = document.getElementById('pos-descuento');
           if (interesInput) interesInput.value = '0.00';
           if (descuentoInput) descuentoInput.value = '0.00';
 
-          // Recargar productos (stock actualizado)
-          this.allProductos = await window.api.productos.listar({});
-          this.renderProductList(this.allProductos);
-
-          // Mostrar comprobante automáticamente
-          setTimeout(() => this.mostrarComprobante(result.id), 400);
-
+          await this.refreshProductosSilencioso();
+          setTimeout(() => this.mostrarComprobante(result.id), 350);
         } catch (error) {
           Modal.setLoading(false);
           Toast.error('Error al registrar la venta: ' + error.message);
@@ -497,23 +518,24 @@ window.Pages['nueva-venta'] = {
     });
   },
 
-  /**
-   * Muestra el comprobante de una venta en un modal con opción de imprimir.
-   */
   async mostrarComprobante(ventaId) {
     try {
       const data = await window.api.ventas.comprobante(ventaId);
-      const { venta, items, nombreNegocio, fechaStr, totales } = data;
+      const { venta, items, nombreNegocio, fechaStr, totales, facturaArca } = data;
 
-      const itemsHTML = items.map((item, i) => `
-        <tr>
-          <td style="padding:4px 0;border-bottom:1px dashed #ddd;">${i + 1}</td>
-          <td style="padding:4px 8px;border-bottom:1px dashed #ddd;">${item.producto_nombre}</td>
-          <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;">${parseFloat(item.cantidad).toFixed(0)}</td>
-          <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;">${App.formatCurrency(item.precio_unitario)}</td>
-          <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;font-weight:600;">${App.formatCurrency(item.subtotal)}</td>
-        </tr>
-      `).join('');
+      const itemsHTML = items
+        .map(
+          (item, i) => `
+          <tr>
+            <td style="padding:4px 0;border-bottom:1px dashed #ddd;">${i + 1}</td>
+            <td style="padding:4px 8px;border-bottom:1px dashed #ddd;">${item.producto_nombre}</td>
+            <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;">${parseFloat(item.cantidad).toFixed(0)}</td>
+            <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;">${App.formatCurrency(item.precio_unitario)}</td>
+            <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;font-weight:600;">${App.formatCurrency(item.subtotal)}</td>
+          </tr>
+        `
+        )
+        .join('');
 
       let totalesHTML = `
         <div class="comprobante-totales">
@@ -545,6 +567,20 @@ window.Pages['nueva-venta'] = {
           </div>
         </div>`;
 
+      const arcaHTML = facturaArca
+        ? `
+          <div style="margin-top:14px; padding-top:12px; border-top:1px solid #ccc; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <div style="font-size:11px; line-height:1.5;">
+              <div><strong>FACTURA ELECTRÓNICA ARCA (Cód. ${facturaArca.cbte_tipo})</strong></div>
+              <div>PV ${String(facturaArca.pto_vta).padStart(4, '0')} - N° ${String(facturaArca.cbte_nro).padStart(8, '0')}</div>
+              <div><strong>CAE:</strong> ${facturaArca.cae}</div>
+              <div><strong>Vto. CAE:</strong> ${facturaArca.cae_vto}</div>
+            </div>
+            <img src="${facturaArca.qr_url}" alt="QR ARCA" style="width:92px; height:92px;" />
+          </div>
+        `
+        : '';
+
       const metodoPagoLabel = venta.metodo_pago === 'Efectivo' ? '💵 Efectivo' : '📱 Transferencia';
 
       const comprobanteInnerHTML = `
@@ -552,7 +588,7 @@ window.Pages['nueva-venta'] = {
           <div class="comprobante-header">
             <div class="comprobante-negocio">${nombreNegocio}</div>
             <div class="comprobante-info">
-              <span>Comprobante N° <strong>${venta.id}</strong></span>
+              <span>Comprobante N° <strong>${venta.id}</strong> (${venta.terminal_id || 'CAJA'})</span>
               <span>${fechaStr}</span>
             </div>
           </div>
@@ -576,6 +612,7 @@ window.Pages['nueva-venta'] = {
           </table>
 
           ${totalesHTML}
+          ${arcaHTML}
 
           <div class="comprobante-footer">
             ¡Gracias por su compra!
@@ -591,7 +628,8 @@ window.Pages['nueva-venta'] = {
 
           <div class="comprobante-print-actions" style="display:flex; gap:8px; margin-top:20px; flex-wrap:wrap; justify-content:center;">
             <button class="btn btn-primary" id="btn-print-pdf">📄 Generar PDF</button>
-            <button class="btn btn-secondary" id="btn-print-fiscal">🧾 Impresora fiscal</button>
+            <button class="btn btn-secondary" id="btn-print-impresora">🖨️ Imprimir Ticket</button>
+            ${!facturaArca ? '<button class="btn btn-success" id="btn-emitir-arca-modal">🧾 Facturar en ARCA</button>' : ''}
           </div>
         `,
         onOpen: () => {
@@ -606,11 +644,7 @@ window.Pages['nueva-venta'] = {
                 html: htmlPDF,
                 filename: `Comprobante-${venta.id}.pdf`,
               });
-              if (resultado.success) {
-                Toast.success('PDF generado correctamente.');
-              } else if (!resultado.canceled) {
-                Toast.error('No se pudo generar el PDF.');
-              }
+              if (resultado.success) Toast.success('PDF generado correctamente.');
             } catch (error) {
               Toast.error('Error al generar el PDF: ' + error.message);
             } finally {
@@ -633,8 +667,25 @@ window.Pages['nueva-venta'] = {
             }
           });
 
-          document.getElementById('btn-print-fiscal')?.addEventListener('click', () => {
-            Toast.info('Controladora fiscal: función en desarrollo. Vas a poder configurarla desde Configuración cuando tengas el equipo disponible.');
+          document.getElementById('btn-emitir-arca-modal')?.addEventListener('click', async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            btn.textContent = 'Conectando con ARCA...';
+            try {
+              const res = await window.api.arca.emitirFactura({ ventaId: venta.id });
+              if (res.ok) {
+                Toast.success(`Factura ARCA autorizada (CAE: ${res.factura.cae})`);
+                this.mostrarComprobante(venta.id);
+              } else {
+                Toast.error(res.error);
+                btn.disabled = false;
+                btn.textContent = '🧾 Facturar en ARCA';
+              }
+            } catch (err) {
+              Toast.error(err.message);
+              btn.disabled = false;
+              btn.textContent = '🧾 Facturar en ARCA';
+            }
           });
         },
       });
@@ -643,9 +694,6 @@ window.Pages['nueva-venta'] = {
     }
   },
 
-  /**
-   * Documento HTML angosto tipo ticket, usado al enviar a la impresora térmica.
-   */
   _buildComprobanteImpresionDocumento(ventaId, innerHTML) {
     return `
       <html>
@@ -660,13 +708,11 @@ window.Pages['nueva-venta'] = {
             .comprobante-info { display:flex; justify-content:space-between; font-size:11px; color:#666; }
             .comprobante-meta { display:flex; justify-content:space-between; font-size:11px; margin-bottom:10px; padding:6px 0; border-bottom:1px dashed #ccc; }
             table { width:100%; border-collapse:collapse; margin-bottom:10px; }
-            thead th { text-align:left; font-size:10px; text-transform:uppercase; letter-spacing:0.5px; padding:4px 0; border-bottom:1px solid #333; color:#666; }
+            thead th { text-align:left; font-size:10px; text-transform:uppercase; padding:4px 0; border-bottom:1px solid #333; color:#666; }
             tbody td { padding:4px 0; border-bottom:1px dashed #ddd; font-size:11px; }
-            .comprobante-totales { padding-top:8px; }
             .comprobante-totales-row { display:flex; justify-content:space-between; padding:3px 0; font-size:12px; }
             .comprobante-total-final { border-top:2px solid #333; padding-top:6px; margin-top:4px; font-size:16px; font-weight:800; }
             .comprobante-footer { text-align:center; margin-top:16px; padding-top:10px; border-top:1px dashed #ccc; font-size:11px; color:#666; }
-            @media print { body { padding:0; } }
           </style>
         </head>
         <body>${innerHTML}</body>
@@ -674,9 +720,6 @@ window.Pages['nueva-venta'] = {
     `;
   },
 
-  /**
-   * Documento HTML tipo factura/recibo, pensado para ocupar una hoja A4 completa.
-   */
   _buildComprobantePDFDocumento(venta, innerHTML) {
     return `
       <html>
@@ -686,46 +729,19 @@ window.Pages['nueva-venta'] = {
           <style>
             * { margin:0; padding:0; box-sizing:border-box; }
             @page { size: A4; margin: 0; }
-            html, body { width:210mm; min-height:297mm; }
-            body {
-              font-family: 'Segoe UI', Arial, sans-serif;
-              font-size:14px;
-              color:#222;
-              padding:22mm 20mm;
-            }
-            .comprobante {
-              max-width:100%;
-              border:1px solid #e0e0e0;
-              border-radius:14px;
-              padding:40px 44px;
-              box-shadow:0 2px 14px rgba(0,0,0,0.06);
-            }
+            body { font-family: 'Segoe UI', Arial, sans-serif; font-size:14px; color:#222; padding:22mm 20mm; }
+            .comprobante { border:1px solid #e0e0e0; border-radius:14px; padding:40px 44px; }
             .comprobante-header { text-align:center; margin-bottom:28px; padding-bottom:22px; border-bottom:3px solid #1A6B3C; }
-            .comprobante-negocio { font-size:30px; font-weight:800; color:#1A6B3C; margin-bottom:8px; letter-spacing:0.3px; }
+            .comprobante-negocio { font-size:30px; font-weight:800; color:#1A6B3C; margin-bottom:8px; }
             .comprobante-info { display:flex; justify-content:space-between; font-size:13px; color:#666; margin-top:8px; }
-            .comprobante-meta {
-              display:flex; justify-content:space-between; font-size:13px;
-              margin-bottom:24px; padding:14px 18px; background:#f6f9f7; border-radius:10px;
-            }
+            .comprobante-meta { display:flex; justify-content:space-between; font-size:13px; margin-bottom:24px; padding:14px 18px; background:#f6f9f7; border-radius:10px; }
             table { width:100%; border-collapse:collapse; margin-bottom:24px; }
-            thead th {
-              text-align:left; font-size:12px; text-transform:uppercase; letter-spacing:0.5px;
-              padding:12px 10px; background:#1A6B3C; color:#fff;
-            }
-            thead th:first-child { border-radius:8px 0 0 8px; }
-            thead th:last-child { border-radius:0 8px 8px 0; }
+            thead th { text-align:left; font-size:12px; text-transform:uppercase; padding:12px 10px; background:#1A6B3C; color:#fff; }
             tbody td { padding:12px 10px; border-bottom:1px solid #eee; font-size:13px; }
-            tbody tr:nth-child(even) { background:#fafafa; }
-            .comprobante-totales { padding-top:8px; max-width:320px; margin-left:auto; }
+            .comprobante-totales { max-width:320px; margin-left:auto; }
             .comprobante-totales-row { display:flex; justify-content:space-between; padding:7px 0; font-size:14px; }
-            .comprobante-total-final {
-              border-top:2px solid #1A6B3C; padding-top:14px; margin-top:8px;
-              font-size:22px; font-weight:800; color:#1A6B3C;
-            }
-            .comprobante-footer {
-              text-align:center; margin-top:40px; padding-top:22px;
-              border-top:1px dashed #ccc; font-size:13px; color:#888;
-            }
+            .comprobante-total-final { border-top:2px solid #1A6B3C; padding-top:14px; margin-top:8px; font-size:22px; font-weight:800; color:#1A6B3C; }
+            .comprobante-footer { text-align:center; margin-top:40px; padding-top:22px; border-top:1px dashed #ccc; font-size:13px; color:#888; }
           </style>
         </head>
         <body>${innerHTML}</body>

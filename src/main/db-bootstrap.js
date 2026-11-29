@@ -1,59 +1,96 @@
-// ============================================================
-// src/main/db-bootstrap.js
-// Crea la base de datos, ejecuta schema.sql en instalaciones
-// nuevas y garantiza el usuario administrador inicial.
-// ============================================================
-
 const fs = require('fs');
+const crypto = require('crypto');
 const mysql = require('mysql2/promise');
 const { paths } = require('./paths');
 
-async function bootstrapDatabase() {
-  const host = process.env.DB_HOST || '127.0.0.1';
-  const port = Number(process.env.DB_PORT) || 3307;
-  const user = process.env.DB_USER || 'root';
-  const password =
-    process.env.DB_PASSWORD !== undefined ? process.env.DB_PASSWORD : '';
-  const dbName = process.env.DB_NAME || 'el_mercadito';
+function hashPassword(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(plain), salt, 64).toString('hex');
+  return `scrypt:${salt}:${hash}`;
+}
 
+async function bootstrapDatabase(connConfig) {
   const conn = await mysql.createConnection({
-    host,
-    port,
-    user,
-    password,
-    multipleStatements: true,
+    host: connConfig.host,
+    port: connConfig.port,
+    user: connConfig.user,
+    password: connConfig.password,
+    multipleStatements: true
   });
 
   try {
-    // 1. Crear base de datos si no existe
-    await conn.query(
-      `CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
-    );
-    await conn.query(`USE \`${dbName}\`;`);
+    const schemaSql = fs.readFileSync(paths.schemaSql, 'utf8');
+    await conn.query(schemaSql);
+    await conn.query(`USE \`${connConfig.database}\``);
 
-    // 2. Ejecutar schema.sql si la base está vacía
-    const [tables] = await conn.query('SHOW TABLES;');
-    if (tables.length === 0) {
-      if (!fs.existsSync(paths.schemaSql)) {
-        throw new Error(`No se encontró el archivo de esquema en: ${paths.schemaSql}`);
+    // Migraciones automáticas para bases de datos existentes
+    const alterChecks = [
+      { table: 'usuarios', col: 'rol', def: "ENUM('admin','cajero') NOT NULL DEFAULT 'admin'" },
+      { table: 'usuarios', col: 'activo', def: 'TINYINT(1) NOT NULL DEFAULT 1' },
+      { table: 'usuarios', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'codigos_recuperacion', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'configuracion', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'clientes', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'proveedores', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'productos', col: 'alicuota_iva', def: 'DECIMAL(5,2) NOT NULL DEFAULT 21.00' },
+      { table: 'productos', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'ventas', col: 'uuid_operacion', def: 'VARCHAR(36) NULL' },
+      { table: 'ventas', col: 'terminal_id', def: "VARCHAR(64) NOT NULL DEFAULT 'CAJA-01'" },
+      { table: 'ventas', col: 'cliente_doc_tipo', def: 'INT NOT NULL DEFAULT 99' },
+      { table: 'ventas', col: 'cliente_doc_nro', def: "VARCHAR(20) NOT NULL DEFAULT '0'" },
+      { table: 'ventas', col: 'subtotal', def: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas', col: 'interes_pct', def: 'DECIMAL(5,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas', col: 'descuento_pct', def: 'DECIMAL(5,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'ventas_detalle', col: 'costo_unitario', def: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas_detalle', col: 'alicuota_iva', def: 'DECIMAL(5,2) NOT NULL DEFAULT 21.00' },
+      { table: 'ventas_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'compras', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'compras_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' }
+    ];
+
+    for (const item of alterChecks) {
+      const [cols] = await conn.query(`SHOW COLUMNS FROM \`${item.table}\` LIKE ?`, [item.col]);
+      if (cols.length === 0) {
+        await conn.query(`ALTER TABLE \`${item.table}\` ADD COLUMN \`${item.col}\` ${item.def}`);
       }
-      const schema = fs.readFileSync(paths.schemaSql, 'utf8');
-      await conn.query(schema);
-      console.log('✔ Tablas creadas desde schema.sql.');
     }
 
-    // 3. Garantizar que exista el usuario administrador inicial (reemplaza npm run seed en producción)
-    const [existingUsers] = await conn.query(
-      'SELECT COUNT(*) AS total FROM usuarios'
-    );
+    // Asegurar vistas actualizadas
+    await conn.query(`
+      CREATE OR REPLACE VIEW v_clientes AS
+      SELECT * FROM clientes WHERE deleted_at IS NULL;
 
-    if (existingUsers[0].total === 0) {
-      await conn.execute(
-        `INSERT INTO usuarios (username, password, nombre_completo, email)
-         VALUES (?, ?, ?, ?)`,
-        ['admin', 'admin123', 'Administrador', 'admin@elmercadito.com']
+      CREATE OR REPLACE VIEW v_proveedores AS
+      SELECT * FROM proveedores WHERE deleted_at IS NULL;
+
+      CREATE OR REPLACE VIEW v_productos AS
+      SELECT p.*, pr.razon_social AS proveedor_nombre
+      FROM productos p
+      LEFT JOIN proveedores pr ON p.proveedor_id = pr.id
+      WHERE p.deleted_at IS NULL;
+
+      CREATE OR REPLACE VIEW v_compras AS
+      SELECT c.*, pr.razon_social AS proveedor_nombre
+      FROM compras c
+      LEFT JOIN proveedores pr ON c.proveedor_id = pr.id;
+
+      CREATE OR REPLACE VIEW v_ventas AS
+      SELECT v.*, c.nombre AS cliente_nombre,
+             f.cae, f.cae_vto, f.pto_vta, f.cbte_tipo, f.cbte_nro, f.qr_url
+      FROM ventas v
+      LEFT JOIN clientes c ON v.cliente_id = c.id
+      LEFT JOIN facturas_arca f ON f.venta_id = v.id;
+    `);
+
+    // Crear usuario admin por defecto si no existe ninguno
+    const [[{ total }]] = await conn.query('SELECT COUNT(*) AS total FROM usuarios');
+    if (Number(total) === 0) {
+      await conn.query(
+        `INSERT INTO usuarios (username, password, nombre_completo, email, rol, activo)
+         VALUES ('admin', ?, 'Administrador', 'admin@elmercadito.com', 'admin', 1)`,
+        [hashPassword('admin123')]
       );
-      console.log('✔ Usuario administrador inicial creado (admin / admin123).');
     }
   } finally {
     await conn.end();
