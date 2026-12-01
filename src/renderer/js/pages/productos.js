@@ -70,7 +70,8 @@ window.Pages.productos = {
   async init() {
     // Precargar proveedores para el select del formulario
     try {
-      this.proveedoresList = await window.api.proveedores.listar({});
+      const provRes = await window.api.proveedores.listar({});
+      this.proveedoresList = provRes.items || provRes || [];
     } catch (e) {
       this.proveedoresList = [];
     }
@@ -81,7 +82,7 @@ window.Pages.productos = {
     let searchTimeout;
     document.getElementById('search-productos').addEventListener('input', (e) => {
       clearTimeout(searchTimeout);
-      searchTimeout = setTimeout(() => this.loadData({ busqueda: e.target.value }, true), 300);
+      searchTimeout = setTimeout(() => this.loadData({ ...this.filtros, busqueda: e.target.value }, true), 300);
     });
 
     // Nuevo producto
@@ -95,7 +96,19 @@ window.Pages.productos = {
       this._filterStockCritico = !this._filterStockCritico;
       e.currentTarget.classList.toggle('btn-primary', this._filterStockCritico);
       e.currentTarget.classList.toggle('btn-secondary', !this._filterStockCritico);
-      this.loadData({ stock_critico: this._filterStockCritico }, true);
+      this.loadData({ ...this.filtros, stock_critico: this._filterStockCritico }, true);
+    });
+
+    // Delegación de eventos en tabla (evita XSS y rotura por comillas en nombres)
+    document.getElementById('productos-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      if (btn.dataset.action === 'edit') {
+        this.openForm(id);
+      } else if (btn.dataset.action === 'delete') {
+        this.deleteProducto(id, btn.dataset.nombre || '');
+      }
     });
   },
 
@@ -132,20 +145,20 @@ window.Pages.productos = {
 
         return `
           <tr>
-            <td><span class="font-mono" style="font-size:12px;">${p.codigo_barras || '<span class="text-muted">—</span>'}</span></td>
-            <td class="font-bold">${p.nombre}</td>
-            <td>${p.proveedor_nombre || '<span class="text-muted">—</span>'}</td>
+            <td><span class="font-mono" style="font-size:12px;">${p.codigo_barras ? App.escapeHtml(p.codigo_barras) : '<span class="text-muted">—</span>'}</span></td>
+            <td class="font-bold">${App.escapeHtml(p.nombre)}</td>
+            <td>${p.proveedor_nombre ? App.escapeHtml(p.proveedor_nombre) : '<span class="text-muted">—</span>'}</td>
             <td class="text-right">${App.formatCurrency(p.costo)}</td>
             <td class="text-right font-bold">${App.formatCurrency(p.precio_venta)}</td>
             <td class="text-right">
-              <span class="${stockClass}">${stock.toFixed(1)}</span>
+              <span class="${stockClass}">${App.formatQty(stock)}</span>
             </td>
             <td class="text-right">
               <div class="table-actions" style="justify-content:flex-end;">
-                <button class="btn btn-ghost btn-sm" onclick="Pages.productos.openForm(${p.id})" title="Editar">
+                <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
                   ${App.icons.edit}
                 </button>
-                <button class="btn btn-ghost btn-sm" onclick="Pages.productos.deleteProducto(${p.id}, '${p.nombre.replace(/'/g, "\\'")}')" title="Eliminar">
+                <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.nombre)}" title="Eliminar">
                   ${App.icons.trash}
                 </button>
               </div>
@@ -161,7 +174,7 @@ window.Pages.productos = {
   async openForm(id = null) {
     let data = {
       codigo_barras: '', nombre: '', costo: '', precio_venta: '',
-      stock: '', stock_minimo: '5', proveedor_id: '',
+      alicuota_iva: '21.00', stock: '', stock_minimo: '5', proveedor_id: '',
     };
 
     if (id) {
@@ -174,8 +187,10 @@ window.Pages.productos = {
     }
 
     const proveedorOptions = this.proveedoresList.map(p =>
-      `<option value="${p.id}" ${p.id == data.proveedor_id ? 'selected' : ''}>${p.razon_social}</option>`
+      `<option value="${p.id}" ${p.id == data.proveedor_id ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`
     ).join('');
+
+    const currentIva = parseFloat(data.alicuota_iva ?? 21);
 
     Modal.open({
       title: id ? 'Editar Producto' : 'Nuevo Producto',
@@ -183,7 +198,7 @@ window.Pages.productos = {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Código de Barras / SKU</label>
-            <input type="text" id="form-codigo" class="form-input" value="${data.codigo_barras || ''}" placeholder="Escanear o escribir">
+            <input type="text" id="form-codigo" class="form-input" value="${App.escapeHtml(data.codigo_barras || '')}" placeholder="Escanear o escribir">
           </div>
           <div class="form-group">
             <label class="form-label">Proveedor</label>
@@ -195,26 +210,35 @@ window.Pages.productos = {
         </div>
         <div class="form-group">
           <label class="form-label">Nombre del Producto *</label>
-          <input type="text" id="form-nombre" class="form-input" value="${data.nombre || ''}" placeholder="Ej: Tomate Redondo">
+          <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(data.nombre || '')}" placeholder="Ej: Tomate Redondo">
         </div>
-        <div class="form-row">
+        <div class="form-row-3">
           <div class="form-group">
             <label class="form-label">Costo</label>
-            <input type="number" id="form-costo" class="form-input" value="${data.costo || ''}" placeholder="0.00" step="0.01" min="0">
+            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="0.01" min="0">
           </div>
           <div class="form-group">
             <label class="form-label">Precio de Venta</label>
-            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta || ''}" placeholder="0.00" step="0.01" min="0">
+            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="0.01" min="0">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Alícuota IVA</label>
+            <select id="form-iva" class="form-select">
+              <option value="21" ${currentIva === 21 ? 'selected' : ''}>21%</option>
+              <option value="10.5" ${currentIva === 10.5 ? 'selected' : ''}>10.5%</option>
+              <option value="0" ${currentIva === 0 ? 'selected' : ''}>0% (Exento)</option>
+              <option value="27" ${currentIva === 27 ? 'selected' : ''}>27%</option>
+            </select>
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Stock Actual</label>
-            <input type="number" id="form-stock" class="form-input" value="${data.stock || ''}" placeholder="0" step="0.1" min="0">
+            <input type="number" id="form-stock" class="form-input" value="${data.stock ?? ''}" placeholder="0" step="0.001" min="0">
           </div>
           <div class="form-group">
             <label class="form-label">Stock Mínimo (alerta)</label>
-            <input type="number" id="form-stock-min" class="form-input" value="${data.stock_minimo || '5'}" placeholder="5" step="0.1" min="0">
+            <input type="number" id="form-stock-min" class="form-input" value="${data.stock_minimo ?? '5'}" placeholder="5" step="0.001" min="0">
           </div>
         </div>
       `,
@@ -225,6 +249,7 @@ window.Pages.productos = {
           nombre: document.getElementById('form-nombre').value,
           costo: document.getElementById('form-costo').value,
           precio_venta: document.getElementById('form-precio').value,
+          alicuota_iva: document.getElementById('form-iva').value,
           stock: document.getElementById('form-stock').value,
           stock_minimo: document.getElementById('form-stock-min').value,
           proveedor_id: document.getElementById('form-proveedor').value || null,
@@ -258,7 +283,7 @@ window.Pages.productos = {
   deleteProducto(id, nombre) {
     Modal.confirm(
       'Eliminar Producto',
-      `¿Estás seguro de eliminar <strong>${nombre}</strong>?`,
+      `¿Estás seguro de eliminar <strong>${App.escapeHtml(nombre)}</strong>?`,
       async () => {
         try {
           await window.api.productos.eliminar(id);

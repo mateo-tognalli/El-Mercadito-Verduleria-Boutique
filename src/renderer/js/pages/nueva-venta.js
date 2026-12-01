@@ -124,23 +124,25 @@ window.Pages['nueva-venta'] = {
     await this.refreshProductosSilencioso();
 
     const searchInput = document.getElementById('pos-search-input');
-    let searchTimeout;
+    this._searchTimeout = null;
     searchInput.addEventListener('input', (e) => {
-      clearTimeout(searchTimeout);
+      clearTimeout(this._searchTimeout);
       const query = e.target.value.toLowerCase().trim();
-      searchTimeout = setTimeout(() => {
+      this._searchTimeout = setTimeout(() => {
         const filtered = this.allProductos.filter(
           (p) =>
             p.nombre.toLowerCase().includes(query) ||
             (p.codigo_barras && p.codigo_barras.toLowerCase().includes(query))
         );
         this.renderProductList(filtered);
-      }, 200);
+      }, 180);
     });
 
     searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        e.stopPropagation();
+        if (typeof BarcodeScanner !== 'undefined') BarcodeScanner._buffer = '';
         const code = searchInput.value.trim();
         if (!code) return;
 
@@ -154,6 +156,34 @@ window.Pages['nueva-venta'] = {
           Toast.warning(`Producto con código "${code}" no encontrado.`);
         }
       }
+    });
+
+    // Delegación de eventos para agregar productos al carrito
+    document.getElementById('pos-product-list').addEventListener('click', (e) => {
+      const itemEl = e.target.closest('.pos-product-item[data-product-id]');
+      if (!itemEl) return;
+      const prodId = Number(itemEl.dataset.productId);
+      const producto = this.allProductos.find((p) => p.id === prodId);
+      if (producto) this.addToCart(producto);
+    });
+
+    // Delegación de eventos para acciones del carrito (+, -, eliminar, editar cantidad decimal)
+    const cartContainer = document.getElementById('pos-cart-items');
+    cartContainer.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-cart-action]');
+      if (!btn) return;
+      const prodId = Number(btn.dataset.id);
+      const action = btn.dataset.cartAction;
+      if (action === 'dec') this.updateCartQty(prodId, -1);
+      else if (action === 'inc') this.updateCartQty(prodId, 1);
+      else if (action === 'remove') this.removeFromCart(prodId);
+    });
+
+    cartContainer.addEventListener('change', (e) => {
+      const input = e.target.closest('input.pos-cart-qty-input');
+      if (!input) return;
+      const prodId = Number(input.dataset.id);
+      this.setCartQty(prodId, parseFloat(input.value));
     });
 
     BarcodeScanner.start((code) => {
@@ -186,7 +216,8 @@ window.Pages['nueva-venta'] = {
 
   async refreshProductosSilencioso() {
     try {
-      this.allProductos = await window.api.productos.listar({});
+      const res = await window.api.productos.listar({});
+      this.allProductos = res.items || res || [];
       const query = document.getElementById('pos-search-input')?.value?.toLowerCase().trim() || '';
       const filtered = query
         ? this.allProductos.filter(
@@ -202,6 +233,7 @@ window.Pages['nueva-venta'] = {
   },
 
   destroy() {
+    clearTimeout(this._searchTimeout);
     BarcodeScanner.stop();
   },
 
@@ -214,25 +246,31 @@ window.Pages['nueva-venta'] = {
       return;
     }
 
-    container.innerHTML = productos
+    const MAX_RENDER = 150;
+    const slice = productos.slice(0, MAX_RENDER);
+    const moreNotice = productos.length > MAX_RENDER
+      ? `<div class="text-muted text-center" style="padding:10px; font-size:12px;">Mostrando ${MAX_RENDER} de ${productos.length} productos. Escribí para filtrar...</div>`
+      : '';
+
+    container.innerHTML = slice
       .map((p) => {
         const stock = parseFloat(p.stock);
         const disabled = stock <= 0 ? 'style="opacity:0.5;pointer-events:none;"' : '';
 
         return `
-          <div class="pos-product-item" ${disabled} onclick="Pages['nueva-venta'].addToCart(${JSON.stringify(p).replace(/"/g, '&quot;')})">
+          <div class="pos-product-item" data-product-id="${p.id}" ${disabled}>
             <div class="pos-product-info">
-              <div class="pos-product-name">${p.nombre}</div>
-              <div class="pos-product-code">${p.codigo_barras || 'Sin código'}</div>
+              <div class="pos-product-name">${App.escapeHtml(p.nombre)}</div>
+              <div class="pos-product-code">${p.codigo_barras ? App.escapeHtml(p.codigo_barras) : 'Sin código'}</div>
             </div>
             <div class="pos-product-stock ${stock <= 0 ? 'text-danger' : 'text-muted'}">
-              Stock: ${stock.toFixed(1)}
+              Stock: ${App.formatQty(stock)}
             </div>
             <div class="pos-product-price">${App.formatCurrency(p.precio_venta)}</div>
           </div>
         `;
       })
-      .join('');
+      .join('') + moreNotice;
   },
 
   addToCart(producto) {
@@ -241,7 +279,7 @@ window.Pages['nueva-venta'] = {
     const existing = this.cart.find((item) => item.producto_id === liveProd.id);
 
     if (existing) {
-      const newQty = existing.cantidad + 1;
+      const newQty = Number((existing.cantidad + 1).toFixed(3));
       if (newQty > stockDisponible) {
         Toast.warning(`Stock insuficiente para "${liveProd.nombre}".`);
         return;
@@ -257,9 +295,25 @@ window.Pages['nueva-venta'] = {
         producto_id: liveProd.id,
         nombre: liveProd.nombre,
         precio_unitario: parseFloat(liveProd.precio_venta),
-        cantidad: 1,
+        cantidad: Math.min(1, stockDisponible),
         stock_disponible: stockDisponible,
       });
+    }
+
+    this.renderCart();
+  },
+
+  setCartQty(productoId, newQty) {
+    const item = this.cart.find((i) => i.producto_id === productoId);
+    if (!item) return;
+
+    if (!Number.isFinite(newQty) || newQty <= 0) {
+      this.cart = this.cart.filter((i) => i.producto_id !== productoId);
+    } else if (newQty > item.stock_disponible) {
+      Toast.warning(`Stock insuficiente. Máximo disponible: ${App.formatQty(item.stock_disponible)}.`);
+      item.cantidad = item.stock_disponible;
+    } else {
+      item.cantidad = Number(newQty.toFixed(3));
     }
 
     this.renderCart();
@@ -269,7 +323,7 @@ window.Pages['nueva-venta'] = {
     const item = this.cart.find((i) => i.producto_id === productoId);
     if (!item) return;
 
-    const newQty = item.cantidad + delta;
+    const newQty = Number((item.cantidad + delta).toFixed(3));
     if (newQty <= 0) {
       this.cart = this.cart.filter((i) => i.producto_id !== productoId);
     } else if (newQty > item.stock_disponible) {
@@ -338,16 +392,18 @@ window.Pages['nueva-venta'] = {
         return `
           <div class="pos-cart-item">
             <div class="pos-cart-item-info">
-              <div class="pos-cart-item-name">${item.nombre}</div>
+              <div class="pos-cart-item-name">${App.escapeHtml(item.nombre)}</div>
               <div class="pos-cart-item-price">${App.formatCurrency(item.precio_unitario)} c/u</div>
             </div>
             <div class="pos-cart-qty">
-              <button onclick="Pages['nueva-venta'].updateCartQty(${item.producto_id}, -1)">−</button>
-              <span>${item.cantidad}</span>
-              <button onclick="Pages['nueva-venta'].updateCartQty(${item.producto_id}, 1)">+</button>
+              <button type="button" data-cart-action="dec" data-id="${item.producto_id}">−</button>
+              <input type="number" class="pos-cart-qty-input" data-id="${item.producto_id}"
+                     value="${item.cantidad}" min="0.001" max="${item.stock_disponible}" step="any"
+                     style="width:54px; text-align:center; border:1px solid var(--border); border-radius:6px; padding:2px 4px; font-size:13px; font-weight:600;">
+              <button type="button" data-cart-action="inc" data-id="${item.producto_id}">+</button>
             </div>
             <div class="pos-cart-item-subtotal">${App.formatCurrency(subtotal)}</div>
-            <button class="pos-cart-item-remove" onclick="Pages['nueva-venta'].removeFromCart(${item.producto_id})">
+            <button type="button" class="pos-cart-item-remove" data-cart-action="remove" data-id="${item.producto_id}">
               ${App.icons.x}
             </button>
           </div>
@@ -387,8 +443,8 @@ window.Pages['nueva-venta'] = {
             .map((item) => {
               const sub = item.cantidad * item.precio_unitario;
               return `<tr>
-                <td>${item.nombre}</td>
-                <td style="text-align:right;">${item.cantidad}</td>
+                <td>${App.escapeHtml(item.nombre)}</td>
+                <td style="text-align:right;">${App.formatQty(item.cantidad)}</td>
                 <td style="text-align:right;">${App.formatCurrency(item.precio_unitario)}</td>
                 <td style="text-align:right;font-weight:600;">${App.formatCurrency(sub)}</td>
               </tr>`;
@@ -528,8 +584,8 @@ window.Pages['nueva-venta'] = {
           (item, i) => `
           <tr>
             <td style="padding:4px 0;border-bottom:1px dashed #ddd;">${i + 1}</td>
-            <td style="padding:4px 8px;border-bottom:1px dashed #ddd;">${item.producto_nombre}</td>
-            <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;">${parseFloat(item.cantidad).toFixed(0)}</td>
+            <td style="padding:4px 8px;border-bottom:1px dashed #ddd;">${App.escapeHtml(item.producto_nombre)}</td>
+            <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;">${App.formatQty(item.cantidad)}</td>
             <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;">${App.formatCurrency(item.precio_unitario)}</td>
             <td style="padding:4px 0;text-align:right;border-bottom:1px dashed #ddd;font-weight:600;">${App.formatCurrency(item.subtotal)}</td>
           </tr>
@@ -586,15 +642,15 @@ window.Pages['nueva-venta'] = {
       const comprobanteInnerHTML = `
         <div class="comprobante">
           <div class="comprobante-header">
-            <div class="comprobante-negocio">${nombreNegocio}</div>
+            <div class="comprobante-negocio">${App.escapeHtml(nombreNegocio)}</div>
             <div class="comprobante-info">
-              <span>Comprobante N° <strong>${venta.id}</strong> (${venta.terminal_id || 'CAJA'})</span>
+              <span>Comprobante N° <strong>${venta.id}</strong> (${App.escapeHtml(venta.terminal_id || 'CAJA')})</span>
               <span>${fechaStr}</span>
             </div>
           </div>
 
           <div class="comprobante-meta">
-            <span>Cliente: <strong>${venta.cliente_nombre || 'Consumidor Final'}</strong></span>
+            <span>Cliente: <strong>${App.escapeHtml(venta.cliente_nombre || 'Consumidor Final')}</strong></span>
             <span>Pago: <strong>${metodoPagoLabel}</strong></span>
           </div>
 

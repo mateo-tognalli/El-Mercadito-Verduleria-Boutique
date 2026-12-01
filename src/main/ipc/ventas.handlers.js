@@ -9,12 +9,12 @@ function registerVentasHandlers() {
     const conditions = [];
 
     if (filtros.fecha_desde) {
-      conditions.push('DATE(fecha) >= ?');
-      params.push(filtros.fecha_desde);
+      conditions.push('fecha >= ?');
+      params.push(`${filtros.fecha_desde} 00:00:00`);
     }
     if (filtros.fecha_hasta) {
-      conditions.push('DATE(fecha) <= ?');
-      params.push(filtros.fecha_hasta);
+      conditions.push('fecha <= ?');
+      params.push(`${filtros.fecha_hasta} 23:59:59`);
     }
     if (filtros.numero) {
       conditions.push('id = ?');
@@ -42,7 +42,7 @@ function registerVentasHandlers() {
     }
 
     const [rows] = await query(`SELECT * FROM v_ventas${whereClause} ORDER BY fecha DESC, id DESC`, params);
-    return rows;
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
   });
 
   ipcMain.handle('ventas:obtener', async (_event, id) => {
@@ -80,118 +80,141 @@ function registerVentasHandlers() {
     const opUuid = uuid_operacion || crypto.randomUUID();
     const terminalId = cluster.nodeIdentity.terminalName;
 
-    const resultado = await withTransaction(async (conn) => {
-      // Idempotencia ante reintentos de failover
-      const [existing] = await conn.query(
-        'SELECT id, total, subtotal FROM ventas WHERE uuid_operacion = ? LIMIT 1',
-        [opUuid]
-      );
-      if (existing.length > 0) {
-        return {
-          id: existing[0].id,
-          subtotal: Number(existing[0].subtotal),
-          total: Number(existing[0].total),
-          terminalId,
-          duplicadoEvitado: true,
-        };
-      }
+    // Ordenar items por producto_id para evitar deadlocks en bloqueos FOR UPDATE concurrentes
+    const sortedItems = [...items].sort((a, b) => Number(a.producto_id) - Number(b.producto_id));
 
-      let subtotalCalculado = 0;
-      const detallesValidados = [];
-
-      for (const item of items) {
-        const cantidad = Number(item.cantidad);
-        if (!Number.isFinite(cantidad) || cantidad <= 0) {
-          throw new Error('La cantidad debe ser mayor a 0.');
-        }
-
-        const [prodRows] = await conn.query(
-          'SELECT id, nombre, costo, precio_venta, alicuota_iva, stock, deleted_at FROM productos WHERE id = ? FOR UPDATE',
-          [item.producto_id]
+    let resultado;
+    try {
+      resultado = await withTransaction(async (conn) => {
+        // Idempotencia ante reintentos de failover
+        const [existing] = await conn.query(
+          'SELECT id, total, subtotal FROM ventas WHERE uuid_operacion = ? LIMIT 1',
+          [opUuid]
         );
-
-        const prod = prodRows[0];
-        if (!prod || prod.deleted_at) {
-          throw new Error(`El producto #${item.producto_id} no existe o fue eliminado.`);
+        if (existing.length > 0) {
+          return {
+            id: existing[0].id,
+            subtotal: Number(existing[0].subtotal),
+            total: Number(existing[0].total),
+            terminalId,
+            duplicadoEvitado: true,
+          };
         }
 
-        if (Number(prod.stock) < cantidad) {
-          throw new Error(
-            `Stock insuficiente para "${prod.nombre}". Disponible: ${Number(prod.stock)}, solicitado: ${cantidad}.`
+        let subtotalCalculado = 0;
+        const detallesValidados = [];
+
+        for (const item of sortedItems) {
+          const cantidad = Number(item.cantidad);
+          if (!Number.isFinite(cantidad) || cantidad <= 0) {
+            throw new Error('La cantidad debe ser mayor a 0.');
+          }
+
+          const [prodRows] = await conn.query(
+            'SELECT id, nombre, costo, precio_venta, alicuota_iva, stock, deleted_at FROM productos WHERE id = ? FOR UPDATE',
+            [item.producto_id]
           );
+
+          const prod = prodRows[0];
+          if (!prod || prod.deleted_at) {
+            throw new Error(`El producto #${item.producto_id} no existe o fue eliminado.`);
+          }
+
+          if (Number(prod.stock) < cantidad) {
+            throw new Error(
+              `Stock insuficiente para "${prod.nombre}". Disponible: ${Number(prod.stock)}, solicitado: ${cantidad}.`
+            );
+          }
+
+          const precioUnit = Number(item.precio_unitario ?? prod.precio_venta);
+          const subItem = Number((precioUnit * cantidad).toFixed(2));
+          subtotalCalculado += subItem;
+
+          detallesValidados.push({
+            producto_id: prod.id,
+            cantidad,
+            costo_unitario: Number(prod.costo) || 0,
+            precio_unitario: precioUnit,
+            alicuota_iva: Number(prod.alicuota_iva) || 21,
+            subtotal: subItem,
+          });
         }
 
-        const precioUnit = Number(item.precio_unitario ?? prod.precio_venta);
-        const subItem = Number((precioUnit * cantidad).toFixed(2));
-        subtotalCalculado += subItem;
+        const intPct = Number(interes_pct) || 0;
+        const descPct = Number(descuento_pct) || 0;
+        const interesAmount = subtotalCalculado * (intPct / 100);
+        const totalConInteres = subtotalCalculado + interesAmount;
+        const descuentoAmount = totalConInteres * (descPct / 100);
+        const totalFinal = Number((totalConInteres - descuentoAmount).toFixed(2));
 
-        detallesValidados.push({
-          producto_id: prod.id,
-          cantidad,
-          costo_unitario: Number(prod.costo) || 0,
-          precio_unitario: precioUnit,
-          alicuota_iva: Number(prod.alicuota_iva) || 21,
-          subtotal: subItem,
-        });
-      }
-
-      const intPct = Number(interes_pct) || 0;
-      const descPct = Number(descuento_pct) || 0;
-      const interesAmount = subtotalCalculado * (intPct / 100);
-      const totalConInteres = subtotalCalculado + interesAmount;
-      const descuentoAmount = totalConInteres * (descPct / 100);
-      const totalFinal = Number((totalConInteres - descuentoAmount).toFixed(2));
-
-      const [ventaRes] = await conn.query(
-        `INSERT INTO ventas
-          (uuid_operacion, terminal_id, cliente_id, cliente_doc_tipo, cliente_doc_nro,
-           metodo_pago, subtotal, interes_pct, descuento_pct, total)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          opUuid,
-          terminalId,
-          cliente_id || null,
-          Number(cliente_doc_tipo) || 99,
-          String(cliente_doc_nro || '0').trim(),
-          metodo_pago,
-          Number(subtotalCalculado.toFixed(2)),
-          intPct,
-          descPct,
-          totalFinal,
-        ]
-      );
-
-      const ventaId = ventaRes.insertId;
-
-      for (const det of detallesValidados) {
-        await conn.query(
-          `INSERT INTO ventas_detalle
-            (venta_id, producto_id, cantidad, costo_unitario, precio_unitario, alicuota_iva, subtotal)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        const [ventaRes] = await conn.query(
+          `INSERT INTO ventas
+            (uuid_operacion, terminal_id, cliente_id, cliente_doc_tipo, cliente_doc_nro,
+             metodo_pago, subtotal, interes_pct, descuento_pct, total)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            ventaId,
-            det.producto_id,
-            det.cantidad,
-            det.costo_unitario,
-            det.precio_unitario,
-            det.alicuota_iva,
-            det.subtotal,
+            opUuid,
+            terminalId,
+            cliente_id || null,
+            Number(cliente_doc_tipo) || 99,
+            String(cliente_doc_nro || '0').trim(),
+            metodo_pago,
+            Number(subtotalCalculado.toFixed(2)),
+            intPct,
+            descPct,
+            totalFinal,
           ]
         );
 
-        await conn.query('UPDATE productos SET stock = stock - ? WHERE id = ?', [
-          det.cantidad,
-          det.producto_id,
-        ]);
-      }
+        const ventaId = ventaRes.insertId;
 
-      return {
-        id: ventaId,
-        subtotal: Number(subtotalCalculado.toFixed(2)),
-        total: totalFinal,
-        terminalId,
-      };
-    });
+        for (const det of detallesValidados) {
+          await conn.query(
+            `INSERT INTO ventas_detalle
+              (venta_id, producto_id, cantidad, costo_unitario, precio_unitario, alicuota_iva, subtotal)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              ventaId,
+              det.producto_id,
+              det.cantidad,
+              det.costo_unitario,
+              det.precio_unitario,
+              det.alicuota_iva,
+              det.subtotal,
+            ]
+          );
+
+          await conn.query('UPDATE productos SET stock = stock - ? WHERE id = ?', [
+            det.cantidad,
+            det.producto_id,
+          ]);
+        }
+
+        return {
+          id: ventaId,
+          subtotal: Number(subtotalCalculado.toFixed(2)),
+          total: totalFinal,
+          terminalId,
+        };
+      });
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        const [existing] = await query(
+          'SELECT id, total, subtotal, terminal_id FROM ventas WHERE uuid_operacion = ? LIMIT 1',
+          [opUuid]
+        );
+        if (existing.length > 0) {
+          return {
+            id: existing[0].id,
+            subtotal: Number(existing[0].subtotal),
+            total: Number(existing[0].total),
+            terminalId: existing[0].terminal_id,
+            duplicadoEvitado: true,
+          };
+        }
+      }
+      throw err;
+    }
 
     cluster.notifyDataMutated('ventas');
     return resultado;

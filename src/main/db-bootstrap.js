@@ -45,6 +45,8 @@ async function bootstrapDatabase(connConfig) {
       { table: 'ventas_detalle', col: 'costo_unitario', def: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' },
       { table: 'ventas_detalle', col: 'alicuota_iva', def: 'DECIMAL(5,2) NOT NULL DEFAULT 21.00' },
       { table: 'ventas_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'compras', col: 'uuid_operacion', def: 'VARCHAR(36) NULL' },
+      { table: 'compras', col: 'terminal_id', def: "VARCHAR(64) NOT NULL DEFAULT 'CAJA-01'" },
       { table: 'compras', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
       { table: 'compras_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' }
     ];
@@ -55,6 +57,13 @@ async function bootstrapDatabase(connConfig) {
         await conn.query(`ALTER TABLE \`${item.table}\` ADD COLUMN \`${item.col}\` ${item.def}`);
       }
     }
+
+    // Asegurar índice único en compras.uuid_operacion y clave arca_access_token en DBs existentes
+    const [comprasIdx] = await conn.query("SHOW INDEX FROM `compras` WHERE Column_name = 'uuid_operacion'");
+    if (comprasIdx.length === 0) {
+      await conn.query('ALTER TABLE `compras` ADD UNIQUE INDEX `uq_compras_uuid` (`uuid_operacion`)');
+    }
+    await conn.query("INSERT IGNORE INTO configuracion (clave, valor) VALUES ('arca_access_token', '')");
 
     // Asegurar vistas actualizadas
     await conn.query(`

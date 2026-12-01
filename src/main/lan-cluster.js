@@ -51,6 +51,8 @@ class LanClusterManager extends EventEmitter {
     this.watchdogTimer = null;
     this.syncTimer = null;
     this.isSyncing = false;
+    this._dataVersionDirty = true;
+    this._lastVersionCheck = 0;
     this.electionCandidates = new Map();
     this.syncWatermarks = {};
   }
@@ -76,6 +78,9 @@ class LanClusterManager extends EventEmitter {
   updateTerminalSettings({ terminalName, ptoVtaArca }) {
     if (terminalName && String(terminalName).trim()) {
       this.nodeIdentity.terminalName = String(terminalName).trim().toUpperCase();
+      if (this.role === 'MASTER' && this.masterInfo) {
+        this.masterInfo.terminalName = this.nodeIdentity.terminalName;
+      }
     }
     if (Number.isInteger(Number(ptoVtaArca)) && Number(ptoVtaArca) > 0) {
       this.nodeIdentity.ptoVtaArca = Number(ptoVtaArca);
@@ -87,10 +92,15 @@ class LanClusterManager extends EventEmitter {
   getLocalLanIPs() {
     const interfaces = os.networkInterfaces();
     const results = [];
-    for (const ifaceList of Object.values(interfaces)) {
+    const virtualPattern = /(vethernet|wsl|vmware|virtualbox|vbox|hyper-v|docker|loopback)/i;
+
+    for (const [name, ifaceList] of Object.entries(interfaces)) {
+      const isVirtual = virtualPattern.test(name);
       for (const iface of ifaceList || []) {
         if (iface.family === 'IPv4' && !iface.internal) {
           results.push({
+            name,
+            isVirtual,
             address: iface.address,
             netmask: iface.netmask,
             broadcast: this.computeBroadcast(iface.address, iface.netmask)
@@ -109,6 +119,8 @@ class LanClusterManager extends EventEmitter {
 
   getPrimaryLocalIp() {
     const ips = this.getLocalLanIPs();
+    const physical = ips.find((i) => !i.isVirtual);
+    if (physical) return physical.address;
     return ips.length > 0 ? ips[0].address : '127.0.0.1';
   }
 
@@ -161,7 +173,7 @@ class LanClusterManager extends EventEmitter {
       });
     }
 
-    this.dataVersion = await this.computeLocalDataVersion();
+    this.dataVersion = await this.computeLocalDataVersion(true);
 
     // 2. Abrir socket UDP con SO_REUSEADDR
     await this.bindUdpSocket();
@@ -169,9 +181,12 @@ class LanClusterManager extends EventEmitter {
     // 3. Descubrimiento automático en LAN
     const discoveredMaster = await this.discoverExistingMaster(1800);
 
-    if (discoveredMaster) {
+    if (discoveredMaster && discoveredMaster.dataVersion >= this.dataVersion) {
       await this.becomeSlave(discoveredMaster);
     } else {
+      if (discoveredMaster && discoveredMaster.epoch >= this.epoch) {
+        this.epoch = discoveredMaster.epoch;
+      }
       await this.becomeMaster();
     }
 
@@ -281,6 +296,14 @@ class LanClusterManager extends EventEmitter {
           return;
         }
 
+        if (this.role === 'ELECTION') {
+          if (incoming.epoch > this.epoch || incoming.dataVersion >= this.dataVersion) {
+            this.syncWatermarks = {};
+            this.becomeSlave(incoming);
+          }
+          return;
+        }
+
         if (!this.masterInfo || incoming.epoch >= this.masterInfo.epoch) {
           const masterChanged = !this.masterInfo || this.masterInfo.ip !== incoming.ip;
           this.masterInfo = incoming;
@@ -309,6 +332,7 @@ class LanClusterManager extends EventEmitter {
       }
 
       case 'DATA_MUTATED': {
+        this._dataVersionDirty = true;
         if (this.role === 'SLAVE') {
           this.syncFromMaster().catch(() => {});
         }
@@ -321,7 +345,7 @@ class LanClusterManager extends EventEmitter {
   async becomeMaster() {
     this.role = 'MASTER';
     this.epoch += 1;
-    this.dataVersion = await this.computeLocalDataVersion();
+    this.dataVersion = await this.computeLocalDataVersion(true);
 
     const localIp = this.getPrimaryLocalIp();
     this.masterInfo = {
@@ -340,7 +364,7 @@ class LanClusterManager extends EventEmitter {
 
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(async () => {
-      this.dataVersion = await this.computeLocalDataVersion();
+      this.dataVersion = await this.computeLocalDataVersion(false);
       this.broadcastPacket({
         type: 'HEARTBEAT',
         ip: this.getPrimaryLocalIp(),
@@ -404,7 +428,7 @@ class LanClusterManager extends EventEmitter {
     this.role = 'ELECTION';
     this.electionCandidates.clear();
 
-    this.dataVersion = await this.computeLocalDataVersion();
+    this.dataVersion = await this.computeLocalDataVersion(true);
     const selfCandidate = {
       nodeId: this.nodeIdentity.nodeId,
       terminalName: this.nodeIdentity.terminalName,
@@ -435,12 +459,18 @@ class LanClusterManager extends EventEmitter {
     if (winner && winner.nodeId === this.nodeIdentity.nodeId) {
       await this.becomeMaster();
     } else {
+      this.masterInfo = null;
       this.role = 'SLAVE';
       this.lastMasterHeartbeat = Date.now();
     }
   }
 
-  async computeLocalDataVersion() {
+  async computeLocalDataVersion(force = false) {
+    const now = Date.now();
+    if (!force && !this._dataVersionDirty && now - this._lastVersionCheck < 10000) {
+      return this.dataVersion;
+    }
+
     let conn;
     try {
       conn = await mysql.createConnection({
@@ -452,11 +482,26 @@ class LanClusterManager extends EventEmitter {
       });
       const [[row]] = await conn.query(`
         SELECT
-          (SELECT COALESCE(MAX(id), 0) FROM ventas) * 1000000 +
-          (SELECT COALESCE(MAX(id), 0) FROM compras) * 10000 +
-          (SELECT COALESCE(MAX(id), 0) FROM productos) * 100 +
-          (SELECT COALESCE(MAX(id), 0) FROM facturas_arca) AS version
+          (
+            (SELECT COALESCE(MAX(id), 0) FROM ventas) +
+            (SELECT COALESCE(MAX(id), 0) FROM compras) +
+            (SELECT COALESCE(MAX(id), 0) FROM facturas_arca) +
+            (SELECT COALESCE(MAX(id), 0) FROM productos) +
+            (SELECT COALESCE(MAX(id), 0) FROM clientes) +
+            (SELECT COALESCE(MAX(id), 0) FROM proveedores)
+          ) * 10000000000 +
+          COALESCE(UNIX_TIMESTAMP(GREATEST(
+            COALESCE((SELECT MAX(updated_at) FROM ventas), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM compras), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM facturas_arca), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM productos), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM clientes), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM proveedores), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM configuracion), '1970-01-01')
+          )), 0) AS version
       `);
+      this._dataVersionDirty = false;
+      this._lastVersionCheck = now;
       return Number(row?.version || 0);
     } catch {
       return this.dataVersion;
@@ -490,7 +535,9 @@ class LanClusterManager extends EventEmitter {
       });
 
       await localConn.query('SET FOREIGN_KEY_CHECKS = 0');
+      await localConn.beginTransaction();
 
+      const CHUNK_SIZE = 100;
       for (const table of REPLICATED_TABLES) {
         const lastSync = this.syncWatermarks[table.name] || '1970-01-01 00:00:00';
         const [rows] = await remoteConn.query(
@@ -501,16 +548,23 @@ class LanClusterManager extends EventEmitter {
         if (rows.length > 0) {
           const columns = Object.keys(rows[0]);
           const colList = columns.map((c) => `\`${c}\``).join(', ');
-          const placeholders = columns.map(() => '?').join(', ');
+          const rowPlaceholder = `(${columns.map(() => '?').join(', ')})`;
           const updateClause = columns
             .filter((c) => c !== table.pk)
             .map((c) => `\`${c}\` = VALUES(\`${c}\`)`)
             .join(', ');
 
-          const sql = `INSERT INTO \`${table.name}\` (${colList}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updateClause}`;
-
-          for (const row of rows) {
-            await localConn.query(sql, columns.map((c) => row[c]));
+          for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+            const chunk = rows.slice(i, i + CHUNK_SIZE);
+            const placeholders = chunk.map(() => rowPlaceholder).join(', ');
+            const sql = `INSERT INTO \`${table.name}\` (${colList}) VALUES ${placeholders} ON DUPLICATE KEY UPDATE ${updateClause}`;
+            const values = [];
+            for (const row of chunk) {
+              for (const col of columns) {
+                values.push(row[col]);
+              }
+            }
+            await localConn.query(sql, values);
           }
 
           const maxUpdated = rows[rows.length - 1].updated_at;
@@ -521,8 +575,12 @@ class LanClusterManager extends EventEmitter {
         }
       }
 
+      await localConn.commit();
       await localConn.query('SET FOREIGN_KEY_CHECKS = 1');
-      this.dataVersion = await this.computeLocalDataVersion();
+      this.dataVersion = await this.computeLocalDataVersion(true);
+    } catch (err) {
+      if (localConn) await localConn.rollback().catch(() => {});
+      throw err;
     } finally {
       if (remoteConn) await remoteConn.end().catch(() => {});
       if (localConn) await localConn.end().catch(() => {});
@@ -531,6 +589,7 @@ class LanClusterManager extends EventEmitter {
   }
 
   notifyDataMutated(entity = 'all') {
+    this._dataVersionDirty = true;
     this.broadcastPacket({ type: 'DATA_MUTATED', entity });
     if (this.role === 'SLAVE') {
       this.syncFromMaster().catch(() => {});

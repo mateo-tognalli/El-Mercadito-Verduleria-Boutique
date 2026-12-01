@@ -81,7 +81,15 @@ contextBridge.exposeInMainWorld('api', {
 
   cluster: {
     estado: () => ipcRenderer.invoke('cluster:estado'),
-    onCambioCluster: (cb) => ipcRenderer.on('cluster:estado-actualizado', (_e, data) => cb(data)),
-    onDatosActualizados: (cb) => ipcRenderer.on('cluster:datos-actualizados', (_e, entity) => cb(entity)),
+    onCambioCluster: (cb) => {
+      const handler = (_e, data) => cb(data);
+      ipcRenderer.on('cluster:estado-actualizado', handler);
+      return () => ipcRenderer.removeListener('cluster:estado-actualizado', handler);
+    },
+    onDatosActualizados: (cb) => {
+      const handler = (_e, entity) => cb(entity);
+      ipcRenderer.on('cluster:datos-actualizados', handler);
+      return () => ipcRenderer.removeListener('cluster:datos-actualizados', handler);
+    },
   },
 });

@@ -51,6 +51,7 @@ function registerBackupHandlers() {
         `--user=${connCfg.user}`,
         `--result-file=${rutaCompleta}`,
         '--single-transaction',
+        '--no-tablespaces',
         '--routines',
         '--triggers',
         '--set-charset',

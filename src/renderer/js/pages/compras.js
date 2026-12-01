@@ -9,6 +9,7 @@ window.Pages.compras = {
   items: [],
   proveedoresList: [],
   productosList: [],
+  uuidOperacionActual: null,
 
   render() {
     return `
@@ -102,29 +103,9 @@ window.Pages.compras = {
 
   async init() {
     this.items = [];
+    this.uuidOperacionActual = crypto.randomUUID();
 
-    // Cargar proveedores y productos
-    try {
-      const [proveedores, productos] = await Promise.all([
-        window.api.proveedores.listar({}),
-        window.api.productos.listar({}),
-      ]);
-
-      this.proveedoresList = proveedores;
-      this.productosList = productos;
-
-      const provSelect = document.getElementById('compra-proveedor');
-      proveedores.forEach(p => {
-        provSelect.innerHTML += `<option value="${p.id}">${p.razon_social}</option>`;
-      });
-
-      const prodSelect = document.getElementById('compra-producto');
-      productos.forEach(p => {
-        prodSelect.innerHTML += `<option value="${p.id}" data-costo="${p.costo}">${p.nombre}</option>`;
-      });
-    } catch (e) {
-      Toast.error('Error al cargar datos: ' + e.message);
-    }
+    await this.loadData();
 
     // Auto-fill costo al seleccionar producto
     document.getElementById('compra-producto').addEventListener('change', (e) => {
@@ -137,8 +118,47 @@ window.Pages.compras = {
     // Agregar ítem
     document.getElementById('btn-agregar-item').addEventListener('click', () => this.addItem());
 
+    // Delegación para eliminar ítem
+    document.getElementById('compra-items-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-remove-index]');
+      if (!btn) return;
+      this.removeItem(Number(btn.dataset.removeIndex));
+    });
+
     // Registrar compra
     document.getElementById('btn-registrar-compra').addEventListener('click', () => this.registrarCompra());
+  },
+
+  async loadData() {
+    try {
+      const [provRes, prodRes] = await Promise.all([
+        window.api.proveedores.listar({}),
+        window.api.productos.listar({}),
+      ]);
+
+      this.proveedoresList = provRes.items || provRes || [];
+      this.productosList = prodRes.items || prodRes || [];
+
+      const provSelect = document.getElementById('compra-proveedor');
+      if (provSelect) {
+        const prevProv = provSelect.value;
+        provSelect.innerHTML = '<option value="">Seleccionar proveedor</option>' +
+          this.proveedoresList
+            .map(p => `<option value="${p.id}" ${String(p.id) === prevProv ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`)
+            .join('');
+      }
+
+      const prodSelect = document.getElementById('compra-producto');
+      if (prodSelect) {
+        const prevProd = prodSelect.value;
+        prodSelect.innerHTML = '<option value="">Seleccionar producto</option>' +
+          this.productosList
+            .map(p => `<option value="${p.id}" data-costo="${p.costo}" ${String(p.id) === prevProd ? 'selected' : ''}>${App.escapeHtml(p.nombre)}</option>`)
+            .join('');
+      }
+    } catch (e) {
+      Toast.error('Error al cargar datos: ' + e.message);
+    }
   },
 
   addItem() {
@@ -202,12 +222,12 @@ window.Pages.compras = {
       total += subtotal;
       return `
         <tr>
-          <td class="font-bold">${item.nombre}</td>
-          <td class="text-right">${item.cantidad.toFixed(1)}</td>
+          <td class="font-bold">${App.escapeHtml(item.nombre)}</td>
+          <td class="text-right">${App.formatQty(item.cantidad)}</td>
           <td class="text-right">${App.formatCurrency(item.costo_unitario)}</td>
           <td class="text-right font-bold">${App.formatCurrency(subtotal)}</td>
           <td class="text-right">
-            <button class="btn btn-ghost btn-sm" onclick="Pages.compras.removeItem(${i})">
+            <button type="button" class="btn btn-ghost btn-sm" data-remove-index="${i}">
               ${App.icons.x}
             </button>
           </td>
@@ -237,9 +257,12 @@ window.Pages.compras = {
       'Confirmar Compra',
       `¿Registrar compra con ${this.items.length} producto(s)?`,
       async () => {
+        const regBtn = document.getElementById('btn-registrar-compra');
+        if (regBtn) regBtn.disabled = true;
         try {
           const result = await window.api.compras.crear({
-            proveedor_id: parseInt(proveedorId),
+            uuid_operacion: this.uuidOperacionActual,
+            proveedor_id: parseInt(proveedorId, 10),
             observaciones: observaciones || null,
             items: this.items.map(i => ({
               producto_id: i.producto_id,
@@ -252,14 +275,16 @@ window.Pages.compras = {
 
           // Reset
           this.items = [];
+          this.uuidOperacionActual = crypto.randomUUID();
           this.renderItems();
           document.getElementById('compra-proveedor').value = '';
           document.getElementById('compra-obs').value = '';
 
-          // Recargar productos (stock actualizado)
-          this.productosList = await window.api.productos.listar({});
+          // Recargar productos (stock y costo actualizados)
+          await this.loadData();
         } catch (error) {
           Toast.error('Error al registrar la compra: ' + error.message);
+          if (regBtn) regBtn.disabled = this.items.length === 0;
         }
       },
       'Registrar'

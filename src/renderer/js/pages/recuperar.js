@@ -40,6 +40,28 @@ window.Pages.recuperar = {
             <button class="btn btn-primary btn-block btn-lg" id="recovery-send-btn">
               Enviar Código
             </button>
+            <div class="text-center mt-2">
+              <a href="#" id="recovery-master-link" style="font-size:13px; color:var(--primary);">Usar Clave Maestra (sin email)</a>
+            </div>
+          </div>
+
+          <!-- Paso alternativo: Clave Maestra -->
+          <div id="recovery-step-master" class="hidden">
+            <div class="form-group">
+              <label class="form-label">Clave Maestra de Recuperación</label>
+              <input type="password" id="recovery-master-key" class="form-input" placeholder="Ingresá la clave maestra">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Nueva contraseña (Admin)</label>
+              <input type="password" id="recovery-master-pass" class="form-input" placeholder="Mínimo 6 caracteres">
+            </div>
+            <div id="recovery-error-master" class="form-error text-center mb-2" style="display:none;"></div>
+            <button class="btn btn-primary btn-block btn-lg" id="recovery-master-btn">
+              Restablecer con Clave Maestra
+            </button>
+            <div class="text-center mt-2">
+              <a href="#" id="recovery-email-link" style="font-size:13px; color:var(--primary);">← Recuperar por Email</a>
+            </div>
           </div>
 
           <!-- Paso 2: Código -->
@@ -204,6 +226,42 @@ window.Pages.recuperar = {
     document.getElementById('recovery-back-link').addEventListener('click', (e) => {
       e.preventDefault();
       App.showAuth('login');
+    });
+
+    // Alternar a Clave Maestra
+    document.getElementById('recovery-master-link').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('recovery-step-1').classList.add('hidden');
+      document.getElementById('recovery-step-master').classList.remove('hidden');
+      document.getElementById('recovery-master-key')?.focus();
+    });
+
+    document.getElementById('recovery-email-link').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('recovery-step-master').classList.add('hidden');
+      document.getElementById('recovery-step-1').classList.remove('hidden');
+    });
+
+    document.getElementById('recovery-master-btn').addEventListener('click', async () => {
+      const claveMaestra = document.getElementById('recovery-master-key').value;
+      const nuevaPassword = document.getElementById('recovery-master-pass').value;
+      const errorDiv = document.getElementById('recovery-error-master');
+      errorDiv.style.display = 'none';
+
+      if (!claveMaestra || !nuevaPassword || nuevaPassword.length < 6) {
+        errorDiv.textContent = 'Ingresá la clave maestra y una contraseña de al menos 6 caracteres.';
+        errorDiv.style.display = 'block';
+        return;
+      }
+
+      try {
+        await window.api.auth.recuperarMaestro({ claveMaestra, nuevaPassword });
+        Toast.success('¡Contraseña restablecida! Ya podés iniciar sesión.');
+        App.showAuth('login');
+      } catch (err) {
+        errorDiv.textContent = err.message;
+        errorDiv.style.display = 'block';
+      }
     });
   },
 

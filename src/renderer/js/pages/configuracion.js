@@ -72,6 +72,10 @@ window.Pages.configuracion = {
                     </select>
                   </div>
                 </div>
+                <div class="form-group">
+                  <label class="form-label">Access Token AfipSDK (Opcional / Producción)</label>
+                  <input type="password" id="cfg-arca-token" class="form-input" placeholder="Pegar access_token si tu entorno ARCA lo requiere">
+                </div>
                 <div class="d-flex gap-2 mb-2">
                   <button class="btn btn-secondary" id="btn-cargar-crt">📄 Cargar Certificado (.crt)</button>
                   <button class="btn btn-secondary" id="btn-cargar-key">🔑 Cargar Clave Privada (.key)</button>
@@ -157,12 +161,15 @@ window.Pages.configuracion = {
     `;
   },
 
-  async init() {
+  async loadData() {
     try {
       const { config, terminal } = await window.api.config.obtenerTodas();
 
-      document.getElementById('cfg-cluster-info').textContent =
-        `Rol actual: ${terminal.role} | IP Local: ${terminal.localIp} | Servidor Activo: ${terminal.masterTerminal} (${terminal.masterIp})`;
+      const clusterInfo = document.getElementById('cfg-cluster-info');
+      if (clusterInfo) {
+        clusterInfo.textContent =
+          `Rol actual: ${terminal.role} | IP Local: ${terminal.localIp} | Servidor Activo: ${terminal.masterTerminal} (${terminal.masterIp})`;
+      }
       document.getElementById('cfg-terminal-name').value = terminal.terminalName || '';
       document.getElementById('cfg-pto-vta').value = terminal.ptoVtaArca || 1;
 
@@ -170,6 +177,8 @@ window.Pages.configuracion = {
       document.getElementById('cfg-cuit').value = config.negocio_cuit || '';
       document.getElementById('cfg-condicion-iva').value = config.arca_condicion_iva || 'monotributo';
       document.getElementById('cfg-arca-entorno').value = config.arca_entorno || 'homologacion';
+      const tokenEl = document.getElementById('cfg-arca-token');
+      if (tokenEl) tokenEl.value = config.arca_access_token || '';
 
       const tieneCrt = Boolean(config.arca_cert_pem);
       const tieneKey = Boolean(config.arca_key_pem);
@@ -184,13 +193,19 @@ window.Pages.configuracion = {
     } catch (e) {
       Toast.error('Error al cargar configuración: ' + e.message);
     }
+  },
+
+  async init() {
+    await this.loadData();
 
     document.getElementById('btn-save-terminal').addEventListener('click', async () => {
       try {
-        await window.api.config.guardarTerminal({
+        const res = await window.api.config.guardarTerminal({
           terminalName: document.getElementById('cfg-terminal-name').value,
           ptoVtaArca: document.getElementById('cfg-pto-vta').value,
         });
+        if (res.terminal) App.updateClusterBadge(res.terminal);
+        await this.loadData();
         Toast.success('Datos de esta terminal guardados.');
       } catch (e) {
         Toast.error(e.message);
@@ -201,7 +216,7 @@ window.Pages.configuracion = {
       const res = await window.api.config.cargarCertificadoArca('crt');
       if (res.ok) {
         Toast.success('Certificado ARCA (.crt) guardado en la base de datos.');
-        this.init();
+        await this.loadData();
       }
     });
 
@@ -209,7 +224,7 @@ window.Pages.configuracion = {
       const res = await window.api.config.cargarCertificadoArca('key');
       if (res.ok) {
         Toast.success('Clave privada ARCA (.key) guardada en la base de datos.');
-        this.init();
+        await this.loadData();
       }
     });
 
@@ -220,6 +235,7 @@ window.Pages.configuracion = {
           negocio_cuit: document.getElementById('cfg-cuit').value,
           arca_condicion_iva: document.getElementById('cfg-condicion-iva').value,
           arca_entorno: document.getElementById('cfg-arca-entorno').value,
+          arca_access_token: document.getElementById('cfg-arca-token')?.value || '',
         });
         Toast.success('Datos del negocio y ARCA guardados.');
       } catch (e) {

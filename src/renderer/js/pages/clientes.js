@@ -74,6 +74,18 @@ window.Pages.clientes = {
     document.getElementById('btn-nuevo-cliente').addEventListener('click', () => {
       this.openForm();
     });
+
+    // Delegación de eventos en tabla
+    document.getElementById('clientes-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      if (btn.dataset.action === 'edit') {
+        this.openForm(id);
+      } else if (btn.dataset.action === 'delete') {
+        this.deleteCliente(id, btn.dataset.nombre || '');
+      }
+    });
   },
 
   async loadData(busqueda = null, resetPagina = false) {
@@ -102,16 +114,16 @@ window.Pages.clientes = {
 
       tbody.innerHTML = clientes.map(c => `
         <tr>
-          <td class="font-bold">${c.nombre}</td>
-          <td>${c.telefono || '<span class="text-muted">—</span>'}</td>
-          <td class="truncate" style="max-width:200px;">${c.direccion || '<span class="text-muted">—</span>'}</td>
-          <td><span class="font-mono">${c.cuit_dni || '<span class="text-muted">—</span>'}</span></td>
+          <td class="font-bold">${App.escapeHtml(c.nombre)}</td>
+          <td>${c.telefono ? App.escapeHtml(c.telefono) : '<span class="text-muted">—</span>'}</td>
+          <td class="truncate" style="max-width:200px;">${c.direccion ? App.escapeHtml(c.direccion) : '<span class="text-muted">—</span>'}</td>
+          <td><span class="font-mono">${c.cuit_dni ? App.escapeHtml(c.cuit_dni) : '<span class="text-muted">—</span>'}</span></td>
           <td class="text-right">
             <div class="table-actions" style="justify-content:flex-end;">
-              <button class="btn btn-ghost btn-sm" onclick="Pages.clientes.openForm(${c.id})" title="Editar">
+              <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${c.id}" title="Editar">
                 ${App.icons.edit}
               </button>
-              <button class="btn btn-ghost btn-sm" onclick="Pages.clientes.deleteCliente(${c.id}, '${c.nombre.replace(/'/g, "\\'")}')" title="Eliminar">
+              <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${c.id}" data-nombre="${App.escapeHtml(c.nombre)}" title="Eliminar">
                 ${App.icons.trash}
               </button>
             </div>
@@ -140,21 +152,21 @@ window.Pages.clientes = {
       body: `
         <div class="form-group">
           <label class="form-label">Nombre *</label>
-          <input type="text" id="form-nombre" class="form-input" value="${data.nombre || ''}" placeholder="Nombre completo">
+          <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(data.nombre || '')}" placeholder="Nombre completo">
         </div>
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Teléfono</label>
-            <input type="text" id="form-telefono" class="form-input" value="${data.telefono || ''}" placeholder="Ej: 351-1234567">
+            <input type="text" id="form-telefono" class="form-input" value="${App.escapeHtml(data.telefono || '')}" placeholder="Ej: 351-1234567">
           </div>
           <div class="form-group">
             <label class="form-label">CUIT / DNI</label>
-            <input type="text" id="form-cuit" class="form-input" value="${data.cuit_dni || ''}" placeholder="Ej: 20-12345678-9">
+            <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(data.cuit_dni || '')}" placeholder="Ej: 20-12345678-9">
           </div>
         </div>
         <div class="form-group">
           <label class="form-label">Dirección</label>
-          <input type="text" id="form-direccion" class="form-input" value="${data.direccion || ''}" placeholder="Calle y número">
+          <input type="text" id="form-direccion" class="form-input" value="${App.escapeHtml(data.direccion || '')}" placeholder="Calle y número">
         </div>
       `,
       saveText: id ? 'Actualizar' : 'Crear Cliente',
@@ -194,7 +206,7 @@ window.Pages.clientes = {
   deleteCliente(id, nombre) {
     Modal.confirm(
       'Eliminar Cliente',
-      `¿Estás seguro de eliminar a <strong>${nombre}</strong>? Esta acción se puede deshacer desde la base de datos.`,
+      `¿Estás seguro de eliminar a <strong>${App.escapeHtml(nombre)}</strong>? Esta acción se puede deshacer desde la base de datos.`,
       async () => {
         try {
           await window.api.clientes.eliminar(id);

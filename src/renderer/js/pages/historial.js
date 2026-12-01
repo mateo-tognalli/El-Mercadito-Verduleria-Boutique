@@ -67,22 +67,30 @@ window.Pages.historial = {
   },
 
   async init() {
-    // Set fechas por defecto (mes actual)
+    // Set fechas por defecto (mes actual en hora local)
     const hoy = new Date();
     const primerDiaMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-    document.getElementById('filter-fecha-desde').value = primerDiaMes.toISOString().split('T')[0];
-    document.getElementById('filter-fecha-hasta').value = hoy.toISOString().split('T')[0];
+    document.getElementById('filter-fecha-desde').value = App.toLocalDateInput(primerDiaMes);
+    document.getElementById('filter-fecha-hasta').value = App.toLocalDateInput(hoy);
 
     await this.loadData();
 
     document.getElementById('btn-filtrar-historial').addEventListener('click', () => this.loadData(true));
 
     document.getElementById('btn-limpiar-filtros').addEventListener('click', () => {
-      document.getElementById('filter-fecha-desde').value = primerDiaMes.toISOString().split('T')[0];
-      document.getElementById('filter-fecha-hasta').value = hoy.toISOString().split('T')[0];
+      document.getElementById('filter-fecha-desde').value = App.toLocalDateInput(primerDiaMes);
+      document.getElementById('filter-fecha-hasta').value = App.toLocalDateInput(hoy);
       document.getElementById('filter-numero').value = '';
       document.getElementById('filter-metodo').value = '';
       this.loadData(true);
+    });
+
+    document.getElementById('historial-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      if (btn.dataset.action === 'detalle') this.verDetalle(id);
+      else if (btn.dataset.action === 'comprobante') this.verComprobante(id);
     });
   },
 
@@ -120,15 +128,15 @@ window.Pages.historial = {
           <tr>
             <td><span class="font-bold">#${v.id}</span></td>
             <td>${App.formatDateTime(v.fecha)}</td>
-            <td>${v.cliente_nombre || '<span class="text-muted">Consumidor Final</span>'}</td>
-            <td><span class="badge ${badgeClass}">${v.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${v.metodo_pago}</span></td>
+            <td>${v.cliente_nombre ? App.escapeHtml(v.cliente_nombre) : '<span class="text-muted">Consumidor Final</span>'}</td>
+            <td><span class="badge ${badgeClass}">${v.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(v.metodo_pago)}</span></td>
             <td class="text-right font-bold">${App.formatCurrency(v.total)}</td>
             <td class="text-right">
               <div class="table-actions" style="justify-content:flex-end;">
-                <button class="btn btn-ghost btn-sm" onclick="Pages.historial.verDetalle(${v.id})" title="Ver detalle">
+                <button class="btn btn-ghost btn-sm" data-action="detalle" data-id="${v.id}" title="Ver detalle">
                   ${App.icons.eye}
                 </button>
-                <button class="btn btn-ghost btn-sm" onclick="Pages.historial.verComprobante(${v.id})" title="Ver comprobante">
+                <button class="btn btn-ghost btn-sm" data-action="comprobante" data-id="${v.id}" title="Ver comprobante">
                   🧾
                 </button>
               </div>
@@ -147,9 +155,9 @@ window.Pages.historial = {
 
       const itemsHtml = venta.items.map(item => `
         <tr>
-          <td>${item.producto_nombre}</td>
-          <td class="font-mono" style="font-size:12px;">${item.codigo_barras || '—'}</td>
-          <td class="text-right">${parseFloat(item.cantidad).toFixed(1)}</td>
+          <td>${App.escapeHtml(item.producto_nombre)}</td>
+          <td class="font-mono" style="font-size:12px;">${item.codigo_barras ? App.escapeHtml(item.codigo_barras) : '—'}</td>
+          <td class="text-right">${App.formatQty(item.cantidad)}</td>
           <td class="text-right">${App.formatCurrency(item.precio_unitario)}</td>
           <td class="text-right font-bold">${App.formatCurrency(item.subtotal)}</td>
         </tr>

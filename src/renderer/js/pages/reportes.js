@@ -107,8 +107,8 @@ window.Pages.reportes = {
   async init() {
     const hoy = new Date();
     const primerDia = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-    document.getElementById('rep-desde').value = primerDia.toISOString().split('T')[0];
-    document.getElementById('rep-hasta').value = hoy.toISOString().split('T')[0];
+    document.getElementById('rep-desde').value = App.toLocalDateInput(primerDia);
+    document.getElementById('rep-hasta').value = App.toLocalDateInput(hoy);
 
     await this.loadData();
 
@@ -142,7 +142,7 @@ window.Pages.reportes = {
       const termSelect = document.getElementById('rep-terminal');
       const prevTerm = termSelect.value;
       termSelect.innerHTML = '<option value="TODAS">Todas las Cajas</option>' +
-        terminales.map((t) => `<option value="${t}" ${t === prevTerm ? 'selected' : ''}>${t}</option>`).join('');
+        terminales.map((t) => `<option value="${App.escapeHtml(t)}" ${t === prevTerm ? 'selected' : ''}>${App.escapeHtml(t)}</option>`).join('');
 
       document.getElementById('rep-facturacion').textContent = App.formatCurrency(kpis.facturacion_neta);
       document.getElementById('rep-ops').textContent = `${kpis.cantidad_ventas} venta(s) completadas`;
@@ -161,7 +161,7 @@ window.Pages.reportes = {
         ? '<tr><td colspan="3" class="table-empty"><p>Sin operaciones en el período</p></td></tr>'
         : porTerminal.map((t) => `
             <tr>
-              <td class="font-bold">${t.terminal_id}</td>
+              <td class="font-bold">${App.escapeHtml(t.terminal_id)}</td>
               <td class="text-right">${t.operaciones}</td>
               <td class="text-right font-bold text-primary">${App.formatCurrency(t.total)}</td>
             </tr>
@@ -172,8 +172,8 @@ window.Pages.reportes = {
         ? '<tr><td colspan="4" class="table-empty"><p>Sin productos vendidos</p></td></tr>'
         : topProductos.map((p) => `
             <tr>
-              <td class="font-bold">${p.producto_nombre}</td>
-              <td class="text-right">${Number(p.unidades_vendidas).toFixed(1)}</td>
+              <td class="font-bold">${App.escapeHtml(p.producto_nombre)}</td>
+              <td class="text-right">${App.formatQty(p.unidades_vendidas)}</td>
               <td class="text-right">${App.formatCurrency(p.ingresos)}</td>
               <td class="text-right font-bold text-success">${App.formatCurrency(p.ganancia)}</td>
             </tr>

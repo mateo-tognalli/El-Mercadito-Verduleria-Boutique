@@ -35,7 +35,7 @@ function registerProductosHandlers() {
     }
 
     const [rows] = await query(`SELECT * FROM v_productos${whereClause} ORDER BY nombre ASC`, params);
-    return rows;
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
   });
 
   ipcMain.handle('productos:obtener', async (_event, id) => {

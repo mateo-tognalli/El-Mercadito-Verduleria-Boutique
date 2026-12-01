@@ -83,6 +83,10 @@ class ResilientDatabase {
     return transientCodes.has(err?.code);
   }
 
+  isDeadlockFailure(err) {
+    return err?.code === 'ER_LOCK_DEADLOCK' || err?.code === 'ER_LOCK_WAIT_TIMEOUT';
+  }
+
   async query(sql, params = []) {
     return this.executeWithFailover(async (pool) => pool.query(sql, params));
   }
@@ -97,22 +101,29 @@ class ResilientDatabase {
 
   async withTransaction(callback) {
     return this.executeWithFailover(async (pool) => {
-      const conn = await pool.getConnection();
-      try {
-        await conn.beginTransaction();
-        const result = await callback(conn);
-        await conn.commit();
-        return result;
-      } catch (err) {
-        await conn.rollback().catch(() => {});
-        throw err;
-      } finally {
-        conn.release();
+      const maxDeadlockRetries = 3;
+      for (let dlAttempt = 1; dlAttempt <= maxDeadlockRetries; dlAttempt++) {
+        const conn = await pool.getConnection();
+        try {
+          await conn.beginTransaction();
+          const result = await callback(conn);
+          await conn.commit();
+          return result;
+        } catch (err) {
+          await conn.rollback().catch(() => {});
+          if (this.isDeadlockFailure(err) && dlAttempt < maxDeadlockRetries) {
+            await new Promise((r) => setTimeout(r, 50 + Math.floor(Math.random() * 100)));
+            continue;
+          }
+          throw err;
+        } finally {
+          conn.release();
+        }
       }
     });
   }
 
-  async executeWithFailover(operationFn, maxRetries = 4) {
+  async executeWithFailover(operationFn, maxRetries = 6) {
     let lastError;
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {

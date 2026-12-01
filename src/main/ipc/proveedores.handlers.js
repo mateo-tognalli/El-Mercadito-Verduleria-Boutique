@@ -26,7 +26,7 @@ function registerProveedoresHandlers() {
     }
 
     const [rows] = await query(`SELECT * FROM v_proveedores${whereClause} ORDER BY razon_social ASC`, params);
-    return rows;
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
   });
 
   ipcMain.handle('proveedores:obtener', async (_event, id) => {

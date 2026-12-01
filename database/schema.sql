@@ -117,6 +117,8 @@ CREATE TABLE IF NOT EXISTS ventas_detalle (
 
 CREATE TABLE IF NOT EXISTS compras (
   id INT AUTO_INCREMENT PRIMARY KEY,
+  uuid_operacion VARCHAR(36) NULL UNIQUE,
+  terminal_id VARCHAR(64) NOT NULL DEFAULT 'CAJA-01',
   proveedor_id INT NOT NULL,
   total DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   observaciones TEXT NULL,
@@ -196,4 +198,5 @@ INSERT IGNORE INTO configuracion (clave, valor) VALUES
   ('arca_condicion_iva', 'monotributo'),
   ('arca_cert_pem', ''),
   ('arca_key_pem', ''),
+  ('arca_access_token', ''),
   ('clave_maestra_recuperacion', 'MERCADITO2026');

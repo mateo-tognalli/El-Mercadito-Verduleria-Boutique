@@ -11,7 +11,7 @@ function registerReportesHandlers() {
         COUNT(*) AS cantidad_ventas,
         COALESCE(SUM(total), 0) AS total
       FROM ventas
-      WHERE DATE(fecha) = CURDATE()
+      WHERE fecha >= CURDATE() AND fecha < CURDATE() + INTERVAL 1 DAY
       GROUP BY grupo
     `);
 
@@ -39,7 +39,8 @@ function registerReportesHandlers() {
         COUNT(*) AS cantidad_ventas,
         COALESCE(SUM(total), 0) AS total
       FROM ventas
-      WHERE YEAR(fecha) = YEAR(CURDATE()) AND MONTH(fecha) = MONTH(CURDATE())
+      WHERE fecha >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+        AND fecha < DATE_FORMAT(CURDATE() + INTERVAL 1 MONTH, '%Y-%m-01')
       GROUP BY grupo
     `);
 
@@ -70,7 +71,8 @@ function registerReportesHandlers() {
       FROM ventas_detalle vd
       INNER JOIN ventas v ON v.id = vd.venta_id
       INNER JOIN productos p ON p.id = vd.producto_id
-      WHERE YEAR(v.fecha) = YEAR(CURDATE()) AND MONTH(v.fecha) = MONTH(CURDATE())
+      WHERE v.fecha >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+        AND v.fecha < DATE_FORMAT(CURDATE() + INTERVAL 1 MONTH, '%Y-%m-01')
       GROUP BY p.id, p.nombre, p.codigo_barras
       ORDER BY total_vendido DESC
       LIMIT 5
@@ -94,12 +96,12 @@ function registerReportesHandlers() {
     const params = [];
 
     if (fechaDesde) {
-      conditions.push('DATE(v.fecha) >= ?');
-      params.push(fechaDesde);
+      conditions.push('v.fecha >= ?');
+      params.push(`${fechaDesde} 00:00:00`);
     }
     if (fechaHasta) {
-      conditions.push('DATE(v.fecha) <= ?');
-      params.push(fechaHasta);
+      conditions.push('v.fecha <= ?');
+      params.push(`${fechaHasta} 23:59:59`);
     }
     if (terminalId && terminalId !== 'TODAS') {
       conditions.push('v.terminal_id = ?');
@@ -210,12 +212,12 @@ function registerReportesHandlers() {
     const params = [];
 
     if (fechaDesde) {
-      conditions.push('DATE(v.fecha) >= ?');
-      params.push(fechaDesde);
+      conditions.push('v.fecha >= ?');
+      params.push(`${fechaDesde} 00:00:00`);
     }
     if (fechaHasta) {
-      conditions.push('DATE(v.fecha) <= ?');
-      params.push(fechaHasta);
+      conditions.push('v.fecha <= ?');
+      params.push(`${fechaHasta} 23:59:59`);
     }
     if (terminalId && terminalId !== 'TODAS') {
       conditions.push('v.terminal_id = ?');

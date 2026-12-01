@@ -47,27 +47,31 @@ class MySQLEmbeddedManager {
 
   ensureWindowsFirewallRule() {
     if (process.platform !== 'win32') return;
-    const ruleName = 'ElMercadito_MySQL_LAN';
-    execFile(
-      'netsh',
-      ['advfirewall', 'firewall', 'show', 'rule', `name=${ruleName}`],
-      (err) => {
-        if (err) {
-          execFile(
-            'netsh',
-            [
-              'advfirewall', 'firewall', 'add', 'rule',
-              `name=${ruleName}`,
-              'dir=in',
-              'action=allow',
-              'protocol=TCP',
-              `localport=${this.port}`
-            ],
-            () => {}
-          );
+    const ensureRule = (ruleName, protocol, port) => {
+      execFile(
+        'netsh',
+        ['advfirewall', 'firewall', 'show', 'rule', `name=${ruleName}`],
+        (err) => {
+          if (err) {
+            execFile(
+              'netsh',
+              [
+                'advfirewall', 'firewall', 'add', 'rule',
+                `name=${ruleName}`,
+                'dir=in',
+                'action=allow',
+                `protocol=${protocol}`,
+                `localport=${port}`
+              ],
+              () => {}
+            );
+          }
         }
-      }
-    );
+      );
+    };
+
+    ensureRule('ElMercadito_MySQL_LAN', 'TCP', this.port);
+    ensureRule('ElMercadito_Cluster_UDP', 'UDP', 41234);
   }
 
   killOrphanProcess() {

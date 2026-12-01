@@ -26,7 +26,7 @@ function registerClientesHandlers() {
     }
 
     const [rows] = await query(`SELECT * FROM v_clientes${whereClause} ORDER BY nombre ASC`, params);
-    return rows;
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
   });
 
   ipcMain.handle('clientes:obtener', async (_event, id) => {

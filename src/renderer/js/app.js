@@ -1,6 +1,9 @@
 const App = {
   user: null,
   currentPage: null,
+  _unsubCluster: null,
+  _unsubDatos: null,
+  _refreshTimer: null,
 
   authView: null,
   appView: null,
@@ -16,47 +19,58 @@ const App = {
 
     const savedUser = sessionStorage.getItem('user');
     if (savedUser) {
-      this.user = JSON.parse(savedUser);
-      this.showApp();
+      try {
+        this.user = JSON.parse(savedUser);
+        this.showApp();
+      } catch {
+        sessionStorage.removeItem('user');
+        this.showAuth('login');
+      }
     } else {
       this.showAuth('login');
     }
   },
 
+  updateClusterBadge(status) {
+    const badge = document.getElementById('cluster-status-badge');
+    if (!badge || !status) return;
+    const rolLabel = status.role === 'MASTER' ? 'SERVIDOR PRINCIPAL' : `CAJA (${status.masterTerminal})`;
+    badge.textContent = `🟢 ${status.terminalName} · ${rolLabel}`;
+  },
+
   async setupClusterListeners() {
     if (!window.api?.cluster) return;
 
-    const updateBadge = (status) => {
-      const badge = document.getElementById('cluster-status-badge');
-      if (!badge || !status) return;
-      const rolLabel = status.role === 'MASTER' ? 'SERVIDOR PRINCIPAL' : `CAJA (${status.masterTerminal})`;
-      badge.textContent = `🟢 ${status.terminalName} · ${rolLabel}`;
-    };
+    if (this._unsubCluster) { this._unsubCluster(); this._unsubCluster = null; }
+    if (this._unsubDatos) { this._unsubDatos(); this._unsubDatos = null; }
 
     try {
       const initialStatus = await window.api.cluster.estado();
-      updateBadge(initialStatus);
+      this.updateClusterBadge(initialStatus);
     } catch {}
 
-    window.api.cluster.onCambioCluster((status) => {
-      updateBadge(status);
+    this._unsubCluster = window.api.cluster.onCambioCluster((status) => {
+      this.updateClusterBadge(status);
       Toast.info(`Red LAN actualizada: ${status.terminalName} (${status.role})`);
     });
 
-    window.api.cluster.onDatosActualizados((entity) => {
-      const pageObj = this.currentPage ? window.Pages[this.currentPage] : null;
-      if (!pageObj) return;
+    this._unsubDatos = window.api.cluster.onDatosActualizados((entity) => {
+      clearTimeout(this._refreshTimer);
+      this._refreshTimer = setTimeout(() => {
+        const pageObj = this.currentPage ? window.Pages[this.currentPage] : null;
+        if (!pageObj) return;
 
-      if (this.currentPage === 'nueva-venta' && pageObj.refreshProductosSilencioso) {
-        pageObj.refreshProductosSilencioso();
-      } else if (
-        ['dashboard', 'productos', 'clientes', 'proveedores', 'historial', 'reportes'].includes(this.currentPage) &&
-        typeof pageObj.loadData === 'function'
-      ) {
-        pageObj.loadData();
-      } else if (this.currentPage === 'dashboard' && typeof pageObj.init === 'function') {
-        pageObj.init();
-      }
+        if (this.currentPage === 'nueva-venta' && pageObj.refreshProductosSilencioso) {
+          pageObj.refreshProductosSilencioso();
+        } else if (this.currentPage === 'dashboard' && typeof pageObj.init === 'function') {
+          pageObj.init();
+        } else if (
+          ['productos', 'clientes', 'proveedores', 'historial', 'reportes', 'compras', 'configuracion'].includes(this.currentPage) &&
+          typeof pageObj.loadData === 'function'
+        ) {
+          pageObj.loadData();
+        }
+      }, 150);
     });
   },
 
@@ -92,11 +106,15 @@ const App = {
 
     const displayName = document.getElementById('user-display-name');
     const avatar = document.getElementById('user-avatar');
+    const roleEl = document.querySelector('.sidebar-user-role');
     if (displayName && this.user) {
       displayName.textContent = this.user.nombre_completo || this.user.username;
     }
     if (avatar && this.user) {
       avatar.textContent = (this.user.nombre_completo || this.user.username).charAt(0).toUpperCase();
+    }
+    if (roleEl && this.user) {
+      roleEl.textContent = this.user.rol === 'admin' ? 'Administrador' : 'Cajero';
     }
 
     this.navigate('dashboard');
@@ -149,6 +167,31 @@ const App = {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
+  },
+
+  formatQty(qty) {
+    const num = parseFloat(qty) || 0;
+    return Number(num.toFixed(3)).toLocaleString('es-AR', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 3,
+    });
+  },
+
+  escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  },
+
+  toLocalDateInput(dateObj = new Date()) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   },
 
   formatDate(dateStr) {

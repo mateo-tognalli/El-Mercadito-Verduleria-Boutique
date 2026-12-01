@@ -14,6 +14,18 @@ const { registerAllHandlers } = require('./ipc');
 let mainWindow = null;
 let isQuitting = false;
 
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1320,
@@ -38,6 +50,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (!gotTheLock) return;
   try {
     // 1. Iniciar clúster LAN (levanta MySQL local, descubre o asume Master y replica)
     await cluster.start(bootstrapDatabase);

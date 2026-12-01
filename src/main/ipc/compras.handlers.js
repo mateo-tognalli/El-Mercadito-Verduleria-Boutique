@@ -1,4 +1,5 @@
 const { ipcMain } = require('electron');
+const crypto = require('crypto');
 const { query, withTransaction, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
 
@@ -9,11 +10,11 @@ function registerComprasHandlers() {
 
     if (filtros.fecha_desde) {
       conditions.push('fecha >= ?');
-      params.push(filtros.fecha_desde);
+      params.push(`${filtros.fecha_desde} 00:00:00`);
     }
     if (filtros.fecha_hasta) {
       conditions.push('fecha <= ?');
-      params.push(filtros.fecha_hasta + ' 23:59:59');
+      params.push(`${filtros.fecha_hasta} 23:59:59`);
     }
     if (filtros.proveedor_id) {
       conditions.push('proveedor_id = ?');
@@ -33,7 +34,7 @@ function registerComprasHandlers() {
     }
 
     const [rows] = await query(`SELECT * FROM v_compras${whereClause} ORDER BY fecha DESC`, params);
-    return rows;
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
   });
 
   ipcMain.handle('compras:obtener', async (_event, id) => {
@@ -52,41 +53,81 @@ function registerComprasHandlers() {
   });
 
   ipcMain.handle('compras:crear', async (_event, data) => {
-    const { proveedor_id, observaciones, items } = data;
+    const { uuid_operacion, proveedor_id, observaciones, items } = data;
     if (!proveedor_id) throw new Error('El proveedor es requerido.');
-    if (!items || items.length === 0) throw new Error('Debe agregar al menos un ítem.');
+    if (!Array.isArray(items) || items.length === 0) throw new Error('Debe agregar al menos un ítem.');
 
     let total = 0;
     for (const item of items) {
       if (!item.producto_id) throw new Error('Cada ítem debe tener un producto.');
-      if (!item.cantidad || item.cantidad <= 0) throw new Error('La cantidad debe ser mayor a 0.');
-      if (item.costo_unitario === undefined || item.costo_unitario < 0) {
+      if (!item.cantidad || Number(item.cantidad) <= 0) throw new Error('La cantidad debe ser mayor a 0.');
+      if (item.costo_unitario === undefined || Number(item.costo_unitario) < 0) {
         throw new Error('El costo unitario debe ser mayor o igual a 0.');
       }
-      total += item.cantidad * item.costo_unitario;
+      total += Number(item.cantidad) * Number(item.costo_unitario);
+    }
+    total = Number(total.toFixed(2));
+
+    const opUuid = uuid_operacion || crypto.randomUUID();
+    const terminalId = cluster.nodeIdentity.terminalName;
+    const sortedItems = [...items].sort((a, b) => Number(a.producto_id) - Number(b.producto_id));
+
+    let result;
+    try {
+      result = await withTransaction(async (conn) => {
+        // Idempotencia ante reintentos de failover
+        const [existing] = await conn.query(
+          'SELECT id, total FROM compras WHERE uuid_operacion = ? LIMIT 1',
+          [opUuid]
+        );
+        if (existing.length > 0) {
+          return { id: existing[0].id, total: Number(existing[0].total), success: true, duplicadoEvitado: true };
+        }
+
+        // Bloqueo ordenado en productos para evitar deadlocks con ventas concurrentes
+        for (const item of sortedItems) {
+          const [prodRows] = await conn.query(
+            'SELECT id, deleted_at FROM productos WHERE id = ? FOR UPDATE',
+            [item.producto_id]
+          );
+          if (!prodRows[0] || prodRows[0].deleted_at) {
+            throw new Error(`El producto #${item.producto_id} no existe o fue eliminado.`);
+          }
+        }
+
+        const [cabeceraResult] = await conn.execute(
+          'INSERT INTO compras (uuid_operacion, terminal_id, proveedor_id, total, observaciones) VALUES (?, ?, ?, ?, ?)',
+          [opUuid, terminalId, proveedor_id, total, observaciones || null]
+        );
+        const compraId = cabeceraResult.insertId;
+
+        for (const item of sortedItems) {
+          await conn.execute(
+            'INSERT INTO compras_detalle (compra_id, producto_id, cantidad, costo_unitario) VALUES (?, ?, ?, ?)',
+            [compraId, item.producto_id, Number(item.cantidad), Number(item.costo_unitario)]
+          );
+          await conn.execute(
+            'UPDATE productos SET stock = stock + ?, costo = ? WHERE id = ?',
+            [Number(item.cantidad), Number(item.costo_unitario), item.producto_id]
+          );
+        }
+
+        return { id: compraId, total, success: true };
+      });
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        const [existing] = await query(
+          'SELECT id, total FROM compras WHERE uuid_operacion = ? LIMIT 1',
+          [opUuid]
+        );
+        if (existing.length > 0) {
+          return { id: existing[0].id, total: Number(existing[0].total), success: true, duplicadoEvitado: true };
+        }
+      }
+      throw err;
     }
 
-    const result = await withTransaction(async (conn) => {
-      const [cabeceraResult] = await conn.execute(
-        'INSERT INTO compras (proveedor_id, total, observaciones) VALUES (?, ?, ?)',
-        [proveedor_id, total, observaciones || null]
-      );
-      const compraId = cabeceraResult.insertId;
-
-      for (const item of items) {
-        await conn.execute(
-          'INSERT INTO compras_detalle (compra_id, producto_id, cantidad, costo_unitario) VALUES (?, ?, ?, ?)',
-          [compraId, item.producto_id, item.cantidad, item.costo_unitario]
-        );
-        await conn.execute(
-          'UPDATE productos SET stock = stock + ?, costo = ? WHERE id = ?',
-          [item.cantidad, item.costo_unitario, item.producto_id]
-        );
-      }
-
-      return { id: compraId, total, success: true };
-    });
-
+    cluster.notifyDataMutated('compras');
     cluster.notifyDataMutated('productos');
     return result;
   });

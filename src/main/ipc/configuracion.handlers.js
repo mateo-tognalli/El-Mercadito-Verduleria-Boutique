@@ -40,8 +40,8 @@ function registerConfiguracionHandlers() {
   });
 
   ipcMain.handle('config:guardar-terminal', async (_event, { terminalName, ptoVtaArca }) => {
-    const updated = cluster.updateTerminalSettings({ terminalName, ptoVtaArca });
-    return { ok: true, terminal: updated };
+    cluster.updateTerminalSettings({ terminalName, ptoVtaArca });
+    return { ok: true, terminal: cluster.getClusterStatus() };
   });
 
   ipcMain.handle('config:seleccionarCarpeta', async () => {

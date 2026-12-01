@@ -127,10 +127,10 @@ window.Pages.dashboard = {
           <tr>
             <td><span class="badge badge-primary">${i + 1}</span></td>
             <td>
-              <div class="font-bold">${p.nombre}</div>
-              ${p.codigo_barras ? `<div class="text-muted" style="font-size:11px;">${p.codigo_barras}</div>` : ''}
+              <div class="font-bold">${App.escapeHtml(p.nombre)}</div>
+              ${p.codigo_barras ? `<div class="text-muted" style="font-size:11px;">${App.escapeHtml(p.codigo_barras)}</div>` : ''}
             </td>
-            <td class="text-right font-bold">${parseFloat(p.total_vendido).toFixed(1)}</td>
+            <td class="text-right font-bold">${App.formatQty(p.total_vendido)}</td>
             <td class="text-right text-primary font-bold">${App.formatCurrency(p.total_facturado)}</td>
           </tr>
         `).join('');
@@ -154,10 +154,10 @@ window.Pages.dashboard = {
                 ${isCritical ? '🔴' : '🟡'}
               </div>
               <div class="alert-info">
-                <div class="alert-title">${p.nombre}</div>
+                <div class="alert-title">${App.escapeHtml(p.nombre)}</div>
                 <div class="alert-desc">
-                  Stock: <strong class="${isCritical ? 'text-danger' : 'text-muted'}">${parseFloat(p.stock).toFixed(1)}</strong>
-                  / Mín: ${parseFloat(p.stock_minimo).toFixed(1)}
+                  Stock: <strong class="${isCritical ? 'text-danger' : 'text-muted'}">${App.formatQty(p.stock)}</strong>
+                  / Mín: ${App.formatQty(p.stock_minimo)}
                 </div>
               </div>
             </div>

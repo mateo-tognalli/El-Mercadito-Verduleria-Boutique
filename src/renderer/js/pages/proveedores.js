@@ -72,6 +72,17 @@ window.Pages.proveedores = {
     document.getElementById('btn-nuevo-proveedor').addEventListener('click', () => {
       this.openForm();
     });
+
+    document.getElementById('proveedores-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      if (btn.dataset.action === 'edit') {
+        this.openForm(id);
+      } else if (btn.dataset.action === 'delete') {
+        this.deleteProveedor(id, btn.dataset.nombre || '');
+      }
+    });
   },
 
   async loadData(busqueda = null, resetPagina = false) {
@@ -100,16 +111,16 @@ window.Pages.proveedores = {
 
       tbody.innerHTML = proveedores.map(p => `
         <tr>
-          <td class="font-bold">${p.razon_social}</td>
-          <td>${p.contacto || '<span class="text-muted">—</span>'}</td>
-          <td>${p.telefono || '<span class="text-muted">—</span>'}</td>
-          <td><span class="font-mono">${p.cuit || '<span class="text-muted">—</span>'}</span></td>
+          <td class="font-bold">${App.escapeHtml(p.razon_social)}</td>
+          <td>${p.contacto ? App.escapeHtml(p.contacto) : '<span class="text-muted">—</span>'}</td>
+          <td>${p.telefono ? App.escapeHtml(p.telefono) : '<span class="text-muted">—</span>'}</td>
+          <td><span class="font-mono">${p.cuit ? App.escapeHtml(p.cuit) : '<span class="text-muted">—</span>'}</span></td>
           <td class="text-right">
             <div class="table-actions" style="justify-content:flex-end;">
-              <button class="btn btn-ghost btn-sm" onclick="Pages.proveedores.openForm(${p.id})" title="Editar">
+              <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
                 ${App.icons.edit}
               </button>
-              <button class="btn btn-ghost btn-sm" onclick="Pages.proveedores.deleteProveedor(${p.id}, '${p.razon_social.replace(/'/g, "\\'")}')" title="Eliminar">
+              <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.razon_social)}" title="Eliminar">
                 ${App.icons.trash}
               </button>
             </div>
@@ -138,25 +149,25 @@ window.Pages.proveedores = {
       body: `
         <div class="form-group">
           <label class="form-label">Razón Social *</label>
-          <input type="text" id="form-razon" class="form-input" value="${data.razon_social || ''}" placeholder="Nombre de la empresa">
+          <input type="text" id="form-razon" class="form-input" value="${App.escapeHtml(data.razon_social || '')}" placeholder="Nombre de la empresa">
         </div>
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Contacto</label>
-            <input type="text" id="form-contacto" class="form-input" value="${data.contacto || ''}" placeholder="Persona de contacto">
+            <input type="text" id="form-contacto" class="form-input" value="${App.escapeHtml(data.contacto || '')}" placeholder="Persona de contacto">
           </div>
           <div class="form-group">
             <label class="form-label">Teléfono</label>
-            <input type="text" id="form-telefono" class="form-input" value="${data.telefono || ''}" placeholder="Ej: 351-1234567">
+            <input type="text" id="form-telefono" class="form-input" value="${App.escapeHtml(data.telefono || '')}" placeholder="Ej: 351-1234567">
           </div>
         </div>
         <div class="form-group">
           <label class="form-label">CUIT</label>
-          <input type="text" id="form-cuit" class="form-input" value="${data.cuit || ''}" placeholder="Ej: 30-12345678-9">
+          <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(data.cuit || '')}" placeholder="Ej: 30-12345678-9">
         </div>
         <div class="form-group">
           <label class="form-label">Observaciones</label>
-          <textarea id="form-obs" class="form-textarea" placeholder="Notas adicionales">${data.observaciones || ''}</textarea>
+          <textarea id="form-obs" class="form-textarea" placeholder="Notas adicionales">${App.escapeHtml(data.observaciones || '')}</textarea>
         </div>
       `,
       saveText: id ? 'Actualizar' : 'Crear Proveedor',
@@ -197,7 +208,7 @@ window.Pages.proveedores = {
   deleteProveedor(id, nombre) {
     Modal.confirm(
       'Eliminar Proveedor',
-      `¿Estás seguro de eliminar a <strong>${nombre}</strong>?`,
+      `¿Estás seguro de eliminar a <strong>${App.escapeHtml(nombre)}</strong>?`,
       async () => {
         try {
           await window.api.proveedores.eliminar(id);
