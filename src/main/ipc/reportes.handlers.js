@@ -1,6 +1,34 @@
-const { ipcMain, dialog } = require('electron');
+const { ipcMain, dialog, BrowserWindow } = require('electron');
 const ExcelJS = require('exceljs');
 const { query } = require('../database');
+
+function buildVentasWhere({ fechaDesde, fechaHasta, terminalId, metodoPago }) {
+  const conditions = ['1 = 1'];
+  const params = [];
+
+  if (fechaDesde) {
+    conditions.push('v.fecha >= ?');
+    params.push(`${fechaDesde} 00:00:00`);
+  }
+  if (fechaHasta) {
+    conditions.push('v.fecha < DATE_ADD(?, INTERVAL 1 DAY)');
+    params.push(fechaHasta);
+  }
+  if (terminalId && terminalId !== 'TODAS') {
+    if (terminalId === 'SIN ASIGNAR') {
+      conditions.push("(v.terminal_id IS NULL OR v.terminal_id = '')");
+    } else {
+      conditions.push('v.terminal_id = ?');
+      params.push(terminalId);
+    }
+  }
+  if (metodoPago && metodoPago !== 'TODOS') {
+    conditions.push('LOWER(v.metodo_pago) = LOWER(?)');
+    params.push(metodoPago);
+  }
+
+  return { whereSql: conditions.join(' AND '), params };
+}
 
 function registerReportesHandlers() {
   // ── Handlers usados por el Dashboard ──────────────────────────
@@ -90,29 +118,9 @@ function registerReportesHandlers() {
     return rows;
   });
 
-  // ── Reporte Analítico Completo + Exportación Excel ────────────
-  ipcMain.handle('reportes:resumen', async (_event, { fechaDesde, fechaHasta, terminalId, metodoPago } = {}) => {
-    const conditions = ['1 = 1'];
-    const params = [];
-
-    if (fechaDesde) {
-      conditions.push('v.fecha >= ?');
-      params.push(`${fechaDesde} 00:00:00`);
-    }
-    if (fechaHasta) {
-      conditions.push('v.fecha <= ?');
-      params.push(`${fechaHasta} 23:59:59`);
-    }
-    if (terminalId && terminalId !== 'TODAS') {
-      conditions.push('v.terminal_id = ?');
-      params.push(terminalId);
-    }
-    if (metodoPago && metodoPago !== 'TODOS') {
-      conditions.push('v.metodo_pago = ?');
-      params.push(metodoPago);
-    }
-
-    const whereSql = conditions.join(' AND ');
+  // ── Reporte Analítico Completo ────────────────────────────────
+  ipcMain.handle('reportes:resumen', async (_event, filtros = {}) => {
+    const { whereSql, params } = buildVentasWhere(filtros);
 
     const [[kpis]] = await query(
       `SELECT
@@ -144,10 +152,13 @@ function registerReportesHandlers() {
     );
 
     const [porTerminal] = await query(
-      `SELECT v.terminal_id, COUNT(*) AS operaciones, COALESCE(SUM(v.total), 0) AS total
+      `SELECT
+        COALESCE(NULLIF(v.terminal_id, ''), 'SIN ASIGNAR') AS terminal_id,
+        COUNT(*) AS operaciones,
+        COALESCE(SUM(v.total), 0) AS total
        FROM ventas v
        WHERE ${whereSql}
-       GROUP BY v.terminal_id
+       GROUP BY terminal_id
        ORDER BY total DESC`,
       params
     );
@@ -155,15 +166,15 @@ function registerReportesHandlers() {
     const [topProductos] = await query(
       `SELECT
         p.nombre AS producto_nombre,
-        SUM(vd.cantidad) AS unidades_vendidas,
-        SUM(vd.subtotal) AS ingresos,
-        SUM((vd.precio_unitario - vd.costo_unitario) * vd.cantidad) AS ganancia
+        COALESCE(SUM(vd.cantidad), 0) AS unidades_vendidas,
+        COALESCE(SUM(vd.subtotal), 0) AS ingresos,
+        COALESCE(SUM((vd.precio_unitario - vd.costo_unitario) * vd.cantidad), 0) AS ganancia
        FROM ventas_detalle vd
        INNER JOIN ventas v ON v.id = vd.venta_id
        INNER JOIN productos p ON p.id = vd.producto_id
        WHERE ${whereSql}
        GROUP BY p.id, p.nombre
-       ORDER BY unidades_vendidas DESC
+       ORDER BY ganancia DESC, unidades_vendidas DESC
        LIMIT 15`,
       params
     );
@@ -176,31 +187,41 @@ function registerReportesHandlers() {
     );
 
     const [terminalesDisponibles] = await query(
-      'SELECT DISTINCT terminal_id FROM ventas ORDER BY terminal_id ASC'
+      `SELECT DISTINCT COALESCE(NULLIF(terminal_id, ''), 'SIN ASIGNAR') AS terminal_id
+       FROM ventas
+       ORDER BY terminal_id ASC`
     );
+
+    const facturacionNeta = Number(kpis.facturacion_neta) || 0;
+    const costoMercaderia = Number(rentabilidad.costo_mercaderia) || 0;
 
     return {
       ok: true,
       kpis: {
         cantidad_ventas: Number(kpis.cantidad_ventas) || 0,
         facturacion_bruta: Number(kpis.facturacion_bruta) || 0,
-        facturacion_neta: Number(kpis.facturacion_neta) || 0,
+        facturacion_neta: facturacionNeta,
         ticket_promedio: Number(kpis.ticket_promedio) || 0,
-        costo_mercaderia: Number(rentabilidad.costo_mercaderia) || 0,
-        ganancia_neta: Number(
-          ((Number(kpis.facturacion_neta) || 0) - (Number(rentabilidad.costo_mercaderia) || 0)).toFixed(2)
-        ),
+        costo_mercaderia: costoMercaderia,
+        ganancia_neta: Number((facturacionNeta - costoMercaderia).toFixed(2)),
       },
       porMetodo,
       porTerminal,
       topProductos,
-      inventario,
+      inventario: {
+        valor_costo: Number(inventario?.valor_costo) || 0,
+        valor_venta: Number(inventario?.valor_venta) || 0,
+      },
       terminales: terminalesDisponibles.map((t) => t.terminal_id),
     };
   });
 
-  ipcMain.handle('reportes:exportar-excel', async (_event, { fechaDesde, fechaHasta, terminalId, metodoPago } = {}) => {
-    const { canceled, filePath } = await dialog.showSaveDialog({
+  // ── Exportación Excel Contable ────────────────────────────────
+  ipcMain.handle('reportes:exportar-excel', async (event, filtros = {}) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
+    const { fechaDesde, fechaHasta } = filtros;
+
+    const { canceled, filePath } = await dialog.showSaveDialog(parentWindow, {
       title: 'Exportar Reporte de Ventas y Facturación',
       defaultPath: `Reporte_Ventas_${fechaDesde || 'inicio'}_a_${fechaHasta || 'hoy'}.xlsx`,
       filters: [{ name: 'Excel', extensions: ['xlsx'] }],
@@ -208,32 +229,20 @@ function registerReportesHandlers() {
 
     if (canceled || !filePath) return { ok: false, canceled: true };
 
-    const conditions = ['1 = 1'];
-    const params = [];
-
-    if (fechaDesde) {
-      conditions.push('v.fecha >= ?');
-      params.push(`${fechaDesde} 00:00:00`);
-    }
-    if (fechaHasta) {
-      conditions.push('v.fecha <= ?');
-      params.push(`${fechaHasta} 23:59:59`);
-    }
-    if (terminalId && terminalId !== 'TODAS') {
-      conditions.push('v.terminal_id = ?');
-      params.push(terminalId);
-    }
-    if (metodoPago && metodoPago !== 'TODOS') {
-      conditions.push('v.metodo_pago = ?');
-      params.push(metodoPago);
-    }
+    const { whereSql, params } = buildVentasWhere(filtros);
 
     const [ventas] = await query(
       `SELECT v.id, v.fecha, v.terminal_id, v.cliente_nombre, v.cliente_doc_nro,
               v.metodo_pago, v.subtotal, v.interes_pct, v.descuento_pct, v.total,
-              v.pto_vta, v.cbte_tipo, v.cbte_nro, v.cae
+              v.pto_vta, v.cbte_tipo, v.cbte_nro, v.cae,
+              COALESCE(costos.costo_total, 0) AS costo_total
        FROM v_ventas v
-       WHERE ${conditions.join(' AND ')}
+       LEFT JOIN (
+         SELECT venta_id, SUM(costo_unitario * cantidad) AS costo_total
+         FROM ventas_detalle
+         GROUP BY venta_id
+       ) costos ON costos.venta_id = v.id
+       WHERE ${whereSql}
        ORDER BY v.fecha DESC`,
       params
     );
@@ -250,6 +259,8 @@ function registerReportesHandlers() {
       { header: 'Medio Pago', key: 'metodo_pago', width: 15 },
       { header: 'Subtotal', key: 'subtotal', width: 14 },
       { header: 'Total', key: 'total', width: 14 },
+      { header: 'Costo (CMV)', key: 'costo', width: 14 },
+      { header: 'Ganancia Neta', key: 'ganancia', width: 15 },
       { header: 'Comprobante ARCA', key: 'comprobante', width: 22 },
       { header: 'CAE', key: 'cae', width: 18 },
     ];
@@ -260,17 +271,26 @@ function registerReportesHandlers() {
       const comp = v.cae
         ? `Tipo ${v.cbte_tipo} ${String(v.pto_vta).padStart(4, '0')}-${String(v.cbte_nro).padStart(8, '0')}`
         : 'Ticket Interno';
-      sheet.addRow({
+      const total = Number(v.total) || 0;
+      const costo = Number(v.costo_total) || 0;
+
+      const row = sheet.addRow({
         id: v.id,
         fecha: new Date(v.fecha).toLocaleString('es-AR'),
-        terminal_id: v.terminal_id,
+        terminal_id: v.terminal_id || 'SIN ASIGNAR',
         cliente_nombre: v.cliente_nombre || 'Consumidor Final',
         cliente_doc_nro: v.cliente_doc_nro || '0',
         metodo_pago: v.metodo_pago,
-        subtotal: Number(v.subtotal),
-        total: Number(v.total),
+        subtotal: Number(v.subtotal) || 0,
+        total,
+        costo,
+        ganancia: Number((total - costo).toFixed(2)),
         comprobante: comp,
         cae: v.cae || '-',
+      });
+
+      ['subtotal', 'total', 'costo', 'ganancia'].forEach((col) => {
+        row.getCell(col).numFmt = '$#,##0.00';
       });
     }
 

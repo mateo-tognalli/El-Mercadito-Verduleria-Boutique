@@ -8,6 +8,8 @@ window.Pages = window.Pages || {};
 window.Pages.historial = {
   pagina: 1,
   limite: 50,
+  _requestSeq: 0,
+  _numeroTimeout: null,
 
   render() {
     return `
@@ -27,22 +29,30 @@ window.Pages.historial = {
         </div>
 
         <div class="table-container">
-          <div class="table-toolbar">
-            <div class="filter-bar">
-              <input type="date" id="filter-fecha-desde" class="form-input" title="Desde">
-              <input type="date" id="filter-fecha-hasta" class="form-input" title="Hasta">
-              <input type="number" id="filter-numero" class="form-input" placeholder="Nº Comprobante" min="1">
-              <select id="filter-metodo" class="form-select">
+          <div class="table-toolbar" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+            <div class="filter-bar" style="display:flex; align-items:center; flex-wrap:wrap; gap:10px; width:100%;">
+              <input type="date" id="filter-fecha-desde" class="form-input" title="Desde"
+                     style="height:38px; width:auto; min-width:145px;">
+              <input type="date" id="filter-fecha-hasta" class="form-input" title="Hasta"
+                     style="height:38px; width:auto; min-width:145px;">
+              <input type="number" id="filter-numero" class="form-input" placeholder="Nº Comprobante" min="1"
+                     style="height:38px; width:155px;">
+              <select id="filter-metodo" class="form-select"
+                      style="height:38px; width:auto; min-width:175px;">
                 <option value="">Todos los métodos</option>
                 <option value="Efectivo">Efectivo</option>
                 <option value="Transferencia">Transferencia</option>
               </select>
-              <button class="btn btn-primary btn-sm" id="btn-filtrar-historial">
-                ${App.icons.filter} Filtrar
-              </button>
-              <button class="btn btn-secondary btn-sm" id="btn-limpiar-filtros">
-                Limpiar
-              </button>
+              <div style="display:inline-flex; align-items:center; gap:8px;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-filtrar-historial"
+                        style="height:38px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
+                  ${App.icons.filter} Filtrar
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-limpiar-filtros"
+                        style="height:38px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
+                  ${App.icons.x} Limpiar
+                </button>
+              </div>
             </div>
           </div>
           <table>
@@ -66,22 +76,59 @@ window.Pages.historial = {
     `;
   },
 
-  async init() {
-    // Set fechas por defecto (mes actual en hora local)
+  setDefaultDates() {
     const hoy = new Date();
     const primerDiaMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
     document.getElementById('filter-fecha-desde').value = App.toLocalDateInput(primerDiaMes);
     document.getElementById('filter-fecha-hasta').value = App.toLocalDateInput(hoy);
+  },
+
+  async init() {
+    this.setDefaultDates();
 
     await this.loadData();
+
+    const desdeInput = document.getElementById('filter-fecha-desde');
+    const hastaInput = document.getElementById('filter-fecha-hasta');
+    const numeroInput = document.getElementById('filter-numero');
+    const metodoSelect = document.getElementById('filter-metodo');
+
+    desdeInput.addEventListener('change', () => {
+      if (hastaInput.value && desdeInput.value > hastaInput.value) {
+        hastaInput.value = desdeInput.value;
+      }
+      this.loadData(true);
+    });
+
+    hastaInput.addEventListener('change', () => {
+      if (desdeInput.value && hastaInput.value < desdeInput.value) {
+        desdeInput.value = hastaInput.value;
+      }
+      this.loadData(true);
+    });
+
+    metodoSelect.addEventListener('change', () => this.loadData(true));
+
+    numeroInput.addEventListener('input', () => {
+      clearTimeout(this._numeroTimeout);
+      this._numeroTimeout = setTimeout(() => this.loadData(true), 250);
+    });
+
+    numeroInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(this._numeroTimeout);
+        this.loadData(true);
+      }
+    });
 
     document.getElementById('btn-filtrar-historial').addEventListener('click', () => this.loadData(true));
 
     document.getElementById('btn-limpiar-filtros').addEventListener('click', () => {
-      document.getElementById('filter-fecha-desde').value = App.toLocalDateInput(primerDiaMes);
-      document.getElementById('filter-fecha-hasta').value = App.toLocalDateInput(hoy);
-      document.getElementById('filter-numero').value = '';
-      document.getElementById('filter-metodo').value = '';
+      clearTimeout(this._numeroTimeout);
+      this.setDefaultDates();
+      numeroInput.value = '';
+      metodoSelect.value = '';
       this.loadData(true);
     });
 
@@ -94,8 +141,13 @@ window.Pages.historial = {
     });
   },
 
+  destroy() {
+    clearTimeout(this._numeroTimeout);
+  },
+
   async loadData(resetPagina = false) {
     if (resetPagina) this.pagina = 1;
+    const reqId = ++this._requestSeq;
 
     try {
       const filtros = {
@@ -108,6 +160,8 @@ window.Pages.historial = {
       };
 
       const resultado = await window.api.ventas.listar(filtros);
+      if (reqId !== this._requestSeq) return;
+
       const ventas = resultado.items;
       const tbody = document.getElementById('historial-tbody');
 
@@ -145,7 +199,9 @@ window.Pages.historial = {
         `;
       }).join('');
     } catch (error) {
-      Toast.error('Error al cargar historial: ' + error.message);
+      if (reqId === this._requestSeq) {
+        Toast.error('Error al cargar historial: ' + error.message);
+      }
     }
   },
 
@@ -163,7 +219,6 @@ window.Pages.historial = {
         </tr>
       `).join('');
 
-      // Construir desglose de totales con interés/descuento si aplica
       const subtotal = parseFloat(venta.subtotal) || parseFloat(venta.total);
       const interesPct = parseFloat(venta.interes_pct) || 0;
       const descuentoPct = parseFloat(venta.descuento_pct) || 0;
@@ -246,7 +301,6 @@ window.Pages.historial = {
   },
 
   async verComprobante(ventaId) {
-    // Reutiliza el método de nueva-venta para mostrar el comprobante
     if (window.Pages['nueva-venta'] && window.Pages['nueva-venta'].mostrarComprobante) {
       await window.Pages['nueva-venta'].mostrarComprobante(ventaId);
     } else {
@@ -254,4 +308,3 @@ window.Pages.historial = {
     }
   },
 };
-

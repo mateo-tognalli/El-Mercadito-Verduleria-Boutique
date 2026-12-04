@@ -41,8 +41,21 @@ window.Pages['nueva-venta'] = {
           </div>
 
           <div class="pos-cart">
-            <div class="pos-cart-header">
-              🛒 Carrito <span id="cart-count" class="badge badge-primary" style="margin-left:8px;">0</span>
+            <div class="pos-cart-header" style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span>🛒 Carrito</span>
+                <span id="cart-count" class="badge badge-primary">0</span>
+              </div>
+              <button type="button" id="btn-vaciar-carrito" title="Quitar todos los productos del carrito"
+                      style="display:none; align-items:center; gap:5px; padding:5px 10px; font-size:12px; font-weight:600; color:var(--danger, #dc2626); background:rgba(220, 38, 38, 0.08); border:1px solid rgba(220, 38, 38, 0.25); border-radius:8px; cursor:pointer; transition:all 0.15s ease;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6"/>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                  <line x1="10" y1="11" x2="10" y2="17"/>
+                  <line x1="14" y1="11" x2="14" y2="17"/>
+                </svg>
+                Vaciar
+              </button>
             </div>
 
             <div class="pos-cart-items" id="pos-cart-items">
@@ -167,6 +180,18 @@ window.Pages['nueva-venta'] = {
       if (producto) this.addToCart(producto);
     });
 
+    // Botón para vaciar todo el carrito
+    const clearCartBtn = document.getElementById('btn-vaciar-carrito');
+    clearCartBtn.addEventListener('mouseenter', () => {
+      clearCartBtn.style.background = 'rgba(220, 38, 38, 0.16)';
+      clearCartBtn.style.borderColor = 'rgba(220, 38, 38, 0.45)';
+    });
+    clearCartBtn.addEventListener('mouseleave', () => {
+      clearCartBtn.style.background = 'rgba(220, 38, 38, 0.08)';
+      clearCartBtn.style.borderColor = 'rgba(220, 38, 38, 0.25)';
+    });
+    clearCartBtn.addEventListener('click', () => this.clearCart());
+
     // Delegación de eventos para acciones del carrito (+, -, eliminar, editar cantidad decimal)
     const cartContainer = document.getElementById('pos-cart-items');
     cartContainer.addEventListener('click', (e) => {
@@ -221,10 +246,10 @@ window.Pages['nueva-venta'] = {
       const query = document.getElementById('pos-search-input')?.value?.toLowerCase().trim() || '';
       const filtered = query
         ? this.allProductos.filter(
-            (p) =>
-              p.nombre.toLowerCase().includes(query) ||
-              (p.codigo_barras && p.codigo_barras.toLowerCase().includes(query))
-          )
+          (p) =>
+            p.nombre.toLowerCase().includes(query) ||
+            (p.codigo_barras && p.codigo_barras.toLowerCase().includes(query))
+        )
         : this.allProductos;
       this.renderProductList(filtered);
     } catch (e) {
@@ -341,6 +366,14 @@ window.Pages['nueva-venta'] = {
     this.renderCart();
   },
 
+  clearCart() {
+    if (this.cart.length === 0) return;
+    this.cart = [];
+    this.renderCart();
+    Toast.warning('Carrito vaciado.');
+    document.getElementById('pos-search-input')?.focus();
+  },
+
   calcularTotales() {
     const subtotal = this.cart.reduce((sum, item) => sum + item.cantidad * item.precio_unitario, 0);
     const interesAmount = subtotal * (this.interesPct / 100);
@@ -371,6 +404,7 @@ window.Pages['nueva-venta'] = {
     const container = document.getElementById('pos-cart-items');
     const countEl = document.getElementById('cart-count');
     const cobrarBtn = document.getElementById('btn-cobrar');
+    const clearBtn = document.getElementById('btn-vaciar-carrito');
 
     if (this.cart.length === 0) {
       container.innerHTML = `
@@ -382,9 +416,12 @@ window.Pages['nueva-venta'] = {
         </div>`;
       countEl.textContent = '0';
       cobrarBtn.disabled = true;
+      if (clearBtn) clearBtn.style.display = 'none';
       this.updateTotales();
       return;
     }
+
+    if (clearBtn) clearBtn.style.display = 'inline-flex';
 
     container.innerHTML = this.cart
       .map((item) => {
@@ -440,16 +477,16 @@ window.Pages['nueva-venta'] = {
         </thead>
         <tbody>
           ${this.cart
-            .map((item) => {
-              const sub = item.cantidad * item.precio_unitario;
-              return `<tr>
+        .map((item) => {
+          const sub = item.cantidad * item.precio_unitario;
+          return `<tr>
                 <td>${App.escapeHtml(item.nombre)}</td>
                 <td style="text-align:right;">${App.formatQty(item.cantidad)}</td>
                 <td style="text-align:right;">${App.formatCurrency(item.precio_unitario)}</td>
                 <td style="text-align:right;font-weight:600;">${App.formatCurrency(sub)}</td>
               </tr>`;
-            })
-            .join('')}
+        })
+        .join('')}
         </tbody>
       </table>`;
 
@@ -565,7 +602,7 @@ window.Pages['nueva-venta'] = {
           if (descuentoInput) descuentoInput.value = '0.00';
 
           await this.refreshProductosSilencioso();
-          setTimeout(() => this.mostrarComprobante(result.id), 350);
+          await this.mostrarComprobante(result.id);
         } catch (error) {
           Modal.setLoading(false);
           Toast.error('Error al registrar la venta: ' + error.message);
@@ -731,7 +768,7 @@ window.Pages['nueva-venta'] = {
               const res = await window.api.arca.emitirFactura({ ventaId: venta.id });
               if (res.ok) {
                 Toast.success(`Factura ARCA autorizada (CAE: ${res.factura.cae})`);
-                this.mostrarComprobante(venta.id);
+                await this.mostrarComprobante(venta.id);
               } else {
                 Toast.error(res.error);
                 btn.disabled = false;

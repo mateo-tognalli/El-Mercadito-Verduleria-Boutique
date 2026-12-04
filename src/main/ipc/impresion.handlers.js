@@ -18,12 +18,11 @@ function crearVentanaHTML(html) {
 }
 
 function registerImpresionHandlers() {
-
   // ── Generar PDF a partir de HTML y guardarlo donde el usuario elija ──
   ipcMain.handle('impresion:generar-pdf', async (event, { html, filename }) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
     let pdfWindow = null;
     try {
-      const parentWindow = BrowserWindow.fromWebContents(event.sender);
       pdfWindow = await crearVentanaHTML(html);
 
       const pdfBuffer = await pdfWindow.webContents.printToPDF({
@@ -50,12 +49,13 @@ function registerImpresionHandlers() {
       throw new Error(error.message);
     } finally {
       if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close();
+      if (parentWindow && !parentWindow.isDestroyed()) parentWindow.focus();
     }
   });
 
-  // ── Enviar HTML a la impresora del sistema (permite elegir impresora,
-  //    incluida cualquier controladora fiscal instalada como impresora) ──
-  ipcMain.handle('impresion:imprimir', async (_event, { html }) => {
+  // ── Enviar HTML a la impresora del sistema ──
+  ipcMain.handle('impresion:imprimir', async (event, { html }) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
     let printWindow = null;
     try {
       printWindow = await crearVentanaHTML(html);
@@ -72,9 +72,9 @@ function registerImpresionHandlers() {
       throw new Error(error.message);
     } finally {
       if (printWindow && !printWindow.isDestroyed()) printWindow.close();
+      if (parentWindow && !parentWindow.isDestroyed()) parentWindow.focus();
     }
   });
-
 }
 
 module.exports = { registerImpresionHandlers };

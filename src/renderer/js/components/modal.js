@@ -19,7 +19,7 @@ const Modal = {
    * @param {Function} [options.onOpen] - Callback después de abrir (para bindings)
    */
   open(options) {
-    this.close(); // Cerrar cualquier modal abierto
+    this.close(); // Cerrar cualquier modal previo de forma aislada
 
     const {
       title = '',
@@ -64,7 +64,11 @@ const Modal = {
     overlay.querySelector('#modal-cancel-btn')?.addEventListener('click', () => this.close());
 
     if (onSave) {
-      overlay.querySelector('#modal-save-btn').addEventListener('click', () => onSave());
+      const saveBtn = overlay.querySelector('#modal-save-btn');
+      saveBtn.addEventListener('click', () => {
+        if (saveBtn.disabled) return;
+        onSave();
+      });
     }
 
     // Cerrar con click fuera del modal
@@ -101,14 +105,16 @@ const Modal = {
   },
 
   /**
-   * Cierra el modal activo.
+   * Cierra el modal activo sin afectar a futuros modales.
    */
   close() {
     if (this.overlay) {
-      this.overlay.classList.remove('visible');
+      const targetOverlay = this.overlay;
+      this.overlay = null;
+      targetOverlay.style.pointerEvents = 'none';
+      targetOverlay.classList.remove('visible');
       setTimeout(() => {
-        this.overlay?.remove();
-        this.overlay = null;
+        targetOverlay.remove();
       }, 250);
     }
     if (this._escHandler) {

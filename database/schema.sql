@@ -196,7 +196,7 @@ INSERT IGNORE INTO configuracion (clave, valor) VALUES
   ('ruta_backup', ''),
   ('arca_entorno', 'homologacion'),
   ('arca_condicion_iva', 'monotributo'),
+  ('arca_access_token', ''),
   ('arca_cert_pem', ''),
   ('arca_key_pem', ''),
-  ('arca_access_token', ''),
   ('clave_maestra_recuperacion', 'MERCADITO2026');
