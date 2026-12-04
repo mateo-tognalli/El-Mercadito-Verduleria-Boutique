@@ -30,18 +30,19 @@ function registerVentasHandlers() {
     }
 
     const whereClause = conditions.length > 0 ? ' WHERE ' + conditions.join(' AND ') : '';
+    const orderByClause = 'ORDER BY fecha DESC, id DESC';
     const paginacion = calcularPaginacion(filtros);
 
     if (paginacion) {
       return await queryPaginada(
-        `SELECT * FROM v_ventas${whereClause} ORDER BY fecha DESC, id DESC`,
+        `SELECT * FROM v_ventas${whereClause} ${orderByClause}`,
         `SELECT COUNT(*) AS total FROM v_ventas${whereClause}`,
         params,
         paginacion
       );
     }
 
-    const [rows] = await query(`SELECT * FROM v_ventas${whereClause} ORDER BY fecha DESC, id DESC`, params);
+    const [rows] = await query(`SELECT * FROM v_ventas${whereClause} ${orderByClause}`, params);
     return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
   });
 

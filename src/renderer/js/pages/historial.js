@@ -1,19 +1,53 @@
 // ============================================================
 // src/renderer/js/pages/historial.js
-// Historial de ventas con filtros, detalle y comprobante
+// Historial de ventas con filtros reactivos, paginación y comprobante
 // ============================================================
 
 window.Pages = window.Pages || {};
 
 window.Pages.historial = {
   pagina: 1,
-  limite: 50,
+  limite: 10,
   _requestSeq: 0,
   _numeroTimeout: null,
 
   render() {
     return `
-      <div class="page-container">
+      <style>
+        #historial-page input[type="number"]::-webkit-outer-spin-button,
+        #historial-page input[type="number"]::-webkit-inner-spin-button {
+          -webkit-appearance: none;
+          margin: 0;
+        }
+        #historial-page input[type="number"] {
+          -moz-appearance: textfield;
+          appearance: textfield;
+        }
+        #historial-table {
+          width: 100%;
+          border-collapse: collapse;
+        }
+        #historial-table th {
+          padding: 12px 14px 9px 14px;
+          font-size: 13px;
+          vertical-align: middle;
+          border-bottom: 1.5px solid #94a3b8;
+        }
+        #historial-table tbody td {
+          padding: 8px 14px;
+          font-size: 13.5px;
+          vertical-align: middle;
+          border-bottom: 1px solid #cbd5e1;
+        }
+        #historial-table tbody tr:last-child td {
+          border-bottom: none;
+        }
+        #historial-table .table-actions .btn {
+          padding: 3px 7px;
+          min-height: 26px;
+        }
+      </style>
+      <div class="page-container" id="historial-page" style="padding-bottom:8px;">
         <div class="page-header">
           <div class="page-header-left">
             <div class="page-header-icon">
@@ -29,33 +63,70 @@ window.Pages.historial = {
         </div>
 
         <div class="table-container">
-          <div class="table-toolbar" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-            <div class="filter-bar" style="display:flex; align-items:center; flex-wrap:wrap; gap:10px; width:100%;">
-              <input type="date" id="filter-fecha-desde" class="form-input" title="Desde"
-                     style="height:38px; width:auto; min-width:145px;">
-              <input type="date" id="filter-fecha-hasta" class="form-input" title="Hasta"
-                     style="height:38px; width:auto; min-width:145px;">
-              <input type="number" id="filter-numero" class="form-input" placeholder="Nº Comprobante" min="1"
-                     style="height:38px; width:155px;">
-              <select id="filter-metodo" class="form-select"
-                      style="height:38px; width:auto; min-width:175px;">
-                <option value="">Todos los métodos</option>
-                <option value="Efectivo">Efectivo</option>
-                <option value="Transferencia">Transferencia</option>
-              </select>
-              <div style="display:inline-flex; align-items:center; gap:8px;">
+          <div class="table-toolbar" style="padding:12px 14px 14px 14px; border-bottom:1px solid #cbd5e1;">
+            <div class="filter-bar" style="display:flex; align-items:flex-end; flex-wrap:wrap; gap:10px; width:100%;">
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="filter-fecha-desde" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Fecha desde
+                </label>
+                <input type="date" id="filter-fecha-desde" class="form-input"
+                       style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+              </div>
+
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="filter-fecha-hasta" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Fecha hasta
+                </label>
+                <input type="date" id="filter-fecha-hasta" class="form-input"
+                       style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+              </div>
+
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="filter-periodo" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Período
+                </label>
+                <select id="filter-periodo" class="form-select"
+                        style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+                  <option value="semana" selected>1 Semana</option>
+                  <option value="mes">1 Mes</option>
+                  <option value="anio">1 Año</option>
+                </select>
+              </div>
+
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="filter-numero" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Nº de comprobante
+                </label>
+                <input type="number" id="filter-numero" class="form-input" placeholder="Ej: 125" min="1"
+                       style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+              </div>
+
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="filter-metodo" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Método de pago
+                </label>
+                <select id="filter-metodo" class="form-select"
+                        style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+                  <option value="">Todos los métodos</option>
+                  <option value="Efectivo">Efectivo</option>
+                  <option value="Transferencia">Transferencia</option>
+                </select>
+              </div>
+
+              <div style="display:inline-flex; align-items:center; gap:8px; flex-shrink:0;">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-filtrar-historial"
-                        style="height:38px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
+                        style="height:36px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
                   ${App.icons.filter} Filtrar
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-limpiar-filtros"
-                        style="height:38px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
+                        style="height:36px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
                   ${App.icons.x} Limpiar
                 </button>
               </div>
             </div>
           </div>
-          <table>
+
+          <table id="historial-table">
             <thead>
               <tr>
                 <th>Nº</th>
@@ -70,41 +141,77 @@ window.Pages.historial = {
               <tr><td colspan="6" class="table-empty"><p>Cargando...</p></td></tr>
             </tbody>
           </table>
+
           <div id="historial-pagination"></div>
         </div>
       </div>
     `;
   },
 
-  setDefaultDates() {
+  applyPeriodRange(periodo = 'semana') {
     const hoy = new Date();
-    const primerDiaMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-    document.getElementById('filter-fecha-desde').value = App.toLocalDateInput(primerDiaMes);
-    document.getElementById('filter-fecha-hasta').value = App.toLocalDateInput(hoy);
+    let desde;
+
+    if (periodo === 'mes') {
+      const targetYear = hoy.getFullYear();
+      const targetMonth = hoy.getMonth() - 1;
+      const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      desde = new Date(targetYear, targetMonth, Math.min(hoy.getDate(), maxDay));
+    } else if (periodo === 'anio') {
+      const targetYear = hoy.getFullYear() - 1;
+      const targetMonth = hoy.getMonth();
+      const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      desde = new Date(targetYear, targetMonth, Math.min(hoy.getDate(), maxDay));
+    } else {
+      desde = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 7);
+    }
+
+    const desdeEl = document.getElementById('filter-fecha-desde');
+    const hastaEl = document.getElementById('filter-fecha-hasta');
+    const periodoEl = document.getElementById('filter-periodo');
+
+    if (desdeEl) desdeEl.value = App.toLocalDateInput(desde);
+    if (hastaEl) hastaEl.value = App.toLocalDateInput(hoy);
+    if (periodoEl) periodoEl.value = ['semana', 'mes', 'anio'].includes(periodo) ? periodo : 'semana';
   },
 
   async init() {
-    this.setDefaultDates();
+    this.pagina = 1;
+    this.limite = 10;
+    this.applyPeriodRange('semana');
 
     await this.loadData();
 
     const desdeInput = document.getElementById('filter-fecha-desde');
     const hastaInput = document.getElementById('filter-fecha-hasta');
+    const periodoSelect = document.getElementById('filter-periodo');
     const numeroInput = document.getElementById('filter-numero');
     const metodoSelect = document.getElementById('filter-metodo');
 
-    desdeInput.addEventListener('change', () => {
-      if (hastaInput.value && desdeInput.value > hastaInput.value) {
+    const aplicarFiltros = () => {
+      if (desdeInput.value && hastaInput.value && desdeInput.value > hastaInput.value) {
         hastaInput.value = desdeInput.value;
       }
       this.loadData(true);
+    };
+
+    periodoSelect.addEventListener('change', () => {
+      this.applyPeriodRange(periodoSelect.value);
+      this.loadData(true);
     });
 
-    hastaInput.addEventListener('change', () => {
-      if (desdeInput.value && hastaInput.value < desdeInput.value) {
-        desdeInput.value = hastaInput.value;
+    desdeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        aplicarFiltros();
       }
-      this.loadData(true);
+    });
+
+    hastaInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        aplicarFiltros();
+      }
     });
 
     metodoSelect.addEventListener('change', () => this.loadData(true));
@@ -122,11 +229,11 @@ window.Pages.historial = {
       }
     });
 
-    document.getElementById('btn-filtrar-historial').addEventListener('click', () => this.loadData(true));
+    document.getElementById('btn-filtrar-historial').addEventListener('click', aplicarFiltros);
 
     document.getElementById('btn-limpiar-filtros').addEventListener('click', () => {
       clearTimeout(this._numeroTimeout);
-      this.setDefaultDates();
+      this.applyPeriodRange('semana');
       numeroInput.value = '';
       metodoSelect.value = '';
       this.loadData(true);
@@ -143,6 +250,121 @@ window.Pages.historial = {
 
   destroy() {
     clearTimeout(this._numeroTimeout);
+    this._requestSeq += 1;
+  },
+
+  renderPagination(resultado) {
+    const container = document.getElementById('historial-pagination');
+    if (!container) return;
+
+    const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+    const paginaActual = Math.min(Math.max(1, Number(resultado.pagina) || this.pagina), totalPaginas);
+
+    const esPrimera = paginaActual <= 1;
+    const esUltima = paginaActual >= totalPaginas;
+
+    container.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:9px 14px; border-top:1px solid #cbd5e1;">
+        <label for="historial-page-size" style="font-size:13px; font-weight:600; color:var(--text-secondary); white-space:nowrap;">
+          N° de páginas
+        </label>
+        <select id="historial-page-size" class="form-select"
+                style="width:auto; min-width:66px; height:32px; padding:0 8px; font-size:13px;">
+          ${[10, 15, 20, 25, 30]
+        .map((n) => `<option value="${n}" ${n === this.limite ? 'selected' : ''}>${n}</option>`)
+        .join('')}
+        </select>
+
+        <button type="button" class="btn btn-secondary btn-sm" id="pag-btn-primera" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          « Primera
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="pag-btn-anterior" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Anterior
+        </button>
+
+        <span style="font-size:13px; padding:0 6px; white-space:nowrap;">
+          Página <strong>${paginaActual}</strong> de <strong>${totalPaginas}</strong>
+        </span>
+
+        <input type="number" id="pag-ir-input" class="form-input" min="1" max="${totalPaginas}"
+               placeholder="Pág." ${totalPaginas <= 1 ? 'disabled' : ''}
+               style="width:68px; height:32px; padding:0 8px; font-size:13px; text-align:center;">
+
+        <button type="button" class="btn btn-secondary btn-sm" id="pag-btn-siguiente" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Siguiente
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="pag-btn-ultima" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          Última »
+        </button>
+      </div>
+    `;
+
+    document.getElementById('historial-page-size')?.addEventListener('change', (e) => {
+      this.limite = Number(e.target.value) || 10;
+      this.loadData(true);
+    });
+
+    document.getElementById('pag-btn-primera')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina = 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('pag-btn-anterior')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina -= 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('pag-btn-siguiente')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina += 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('pag-btn-ultima')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina = totalPaginas;
+        this.loadData();
+      }
+    });
+
+    const pageInput = document.getElementById('pag-ir-input');
+    let ultimoInvalido = null;
+    const irAPagina = () => {
+      if (!pageInput || !pageInput.value.trim()) return;
+      const num = parseInt(pageInput.value, 10);
+      if (!Number.isFinite(num) || num < 1 || num > totalPaginas) {
+        if (ultimoInvalido !== pageInput.value) {
+          ultimoInvalido = pageInput.value;
+          Toast.warning(`Ingresá un número de página entre 1 y ${totalPaginas}.`);
+        }
+        return;
+      }
+      ultimoInvalido = null;
+      if (num !== this.pagina) {
+        this.pagina = num;
+        this.loadData();
+      }
+    };
+
+    pageInput?.addEventListener('input', () => {
+      ultimoInvalido = null;
+    });
+    pageInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        irAPagina();
+      }
+    });
+    pageInput?.addEventListener('change', irAPagina);
   },
 
   async loadData(resetPagina = false) {
@@ -151,10 +373,10 @@ window.Pages.historial = {
 
     try {
       const filtros = {
-        fecha_desde: document.getElementById('filter-fecha-desde').value,
-        fecha_hasta: document.getElementById('filter-fecha-hasta').value,
-        numero: document.getElementById('filter-numero').value || undefined,
-        metodo_pago: document.getElementById('filter-metodo').value || undefined,
+        fecha_desde: document.getElementById('filter-fecha-desde')?.value || undefined,
+        fecha_hasta: document.getElementById('filter-fecha-hasta')?.value || undefined,
+        numero: document.getElementById('filter-numero')?.value || undefined,
+        metodo_pago: document.getElementById('filter-metodo')?.value || undefined,
         pagina: this.pagina,
         limite: this.limite,
       };
@@ -162,14 +384,17 @@ window.Pages.historial = {
       const resultado = await window.api.ventas.listar(filtros);
       if (reqId !== this._requestSeq) return;
 
+      const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+      if (this.pagina > totalPaginas) {
+        this.pagina = totalPaginas;
+        return this.loadData(false);
+      }
+
       const ventas = resultado.items;
       const tbody = document.getElementById('historial-tbody');
+      if (!tbody) return;
 
-      document.getElementById('historial-pagination').innerHTML = App.paginationHTML(resultado);
-      App.bindPagination('historial-pagination', (accion) => {
-        this.pagina += accion === 'next' ? 1 : -1;
-        this.loadData();
-      });
+      this.renderPagination(resultado);
 
       if (ventas.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" class="table-empty"><p>No se encontraron ventas con esos filtros</p></td></tr>';
@@ -219,7 +444,7 @@ window.Pages.historial = {
         </tr>
       `).join('');
 
-      const subtotal = parseFloat(venta.subtotal) || parseFloat(venta.total);
+      const subtotal = venta.subtotal != null ? parseFloat(venta.subtotal) : parseFloat(venta.total);
       const interesPct = parseFloat(venta.interes_pct) || 0;
       const descuentoPct = parseFloat(venta.descuento_pct) || 0;
       const interesAmount = subtotal * (interesPct / 100);
