@@ -70,7 +70,11 @@ window.Pages.login = {
         App.login(user);
         Toast.success(`¡Bienvenido, ${user.nombre_completo}!`);
       } catch (err) {
-        errorDiv.textContent = err.message || 'Error al iniciar sesión.';
+        const cleanMessage = String(err?.message || 'Usuario o contraseña incorrectos.')
+          .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+          .replace(/^Error:\s*/i, '')
+          .trim();
+        errorDiv.textContent = cleanMessage || 'Usuario o contraseña incorrectos.';
         errorDiv.style.display = 'block';
         submitBtn.disabled = false;
         submitBtn.textContent = 'Iniciar Sesión';

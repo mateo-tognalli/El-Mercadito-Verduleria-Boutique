@@ -191,6 +191,14 @@ window.Pages.productos = {
     ).join('');
 
     const currentIva = parseFloat(data.alicuota_iva ?? 21);
+    const stockEntero =
+      data.stock !== '' && data.stock !== null && data.stock !== undefined
+        ? Math.max(0, Math.round(Number(data.stock) || 0))
+        : '';
+    const stockMinEntero =
+      data.stock_minimo !== '' && data.stock_minimo !== null && data.stock_minimo !== undefined
+        ? Math.max(0, Math.round(Number(data.stock_minimo) || 0))
+        : 5;
 
     Modal.open({
       title: id ? 'Editar Producto' : 'Nuevo Producto',
@@ -234,24 +242,27 @@ window.Pages.productos = {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Stock Actual</label>
-            <input type="number" id="form-stock" class="form-input" value="${data.stock ?? ''}" placeholder="0" step="0.001" min="0">
+            <input type="number" id="form-stock" class="form-input" value="${stockEntero}" placeholder="0" step="1" min="0" inputmode="numeric">
           </div>
           <div class="form-group">
             <label class="form-label">Stock Mínimo (alerta)</label>
-            <input type="number" id="form-stock-min" class="form-input" value="${data.stock_minimo ?? '5'}" placeholder="5" step="0.001" min="0">
+            <input type="number" id="form-stock-min" class="form-input" value="${stockMinEntero}" placeholder="5" step="1" min="0" inputmode="numeric">
           </div>
         </div>
       `,
       saveText: id ? 'Actualizar' : 'Crear Producto',
       onSave: async () => {
+        const rawStock = document.getElementById('form-stock').value;
+        const rawStockMin = document.getElementById('form-stock-min').value;
+
         const formData = {
           codigo_barras: document.getElementById('form-codigo').value,
           nombre: document.getElementById('form-nombre').value,
           costo: document.getElementById('form-costo').value,
           precio_venta: document.getElementById('form-precio').value,
           alicuota_iva: document.getElementById('form-iva').value,
-          stock: document.getElementById('form-stock').value,
-          stock_minimo: document.getElementById('form-stock-min').value,
+          stock: rawStock === '' ? '0' : String(Math.max(0, Math.round(Number(rawStock) || 0))),
+          stock_minimo: rawStockMin === '' ? '0' : String(Math.max(0, Math.round(Number(rawStockMin) || 0))),
           proveedor_id: document.getElementById('form-proveedor').value || null,
         };
 
@@ -276,7 +287,28 @@ window.Pages.productos = {
           Modal.setLoading(false);
         }
       },
-      onOpen: () => document.getElementById('form-codigo').focus(),
+      onOpen: () => {
+        const bindEntero = (inputId) => {
+          const input = document.getElementById(inputId);
+          if (!input) return;
+          input.addEventListener('keydown', (e) => {
+            if (e.key === '.' || e.key === ',' || e.key === '-' || e.key === 'e' || e.key === 'E') {
+              e.preventDefault();
+            }
+          });
+          input.addEventListener('input', () => {
+            if (input.value === '') return;
+            const limpio = input.value.replace(/[^\d]/g, '');
+            if (input.value !== limpio) {
+              input.value = limpio;
+            }
+          });
+        };
+
+        bindEntero('form-stock');
+        bindEntero('form-stock-min');
+        document.getElementById('form-codigo').focus();
+      },
     });
   },
 

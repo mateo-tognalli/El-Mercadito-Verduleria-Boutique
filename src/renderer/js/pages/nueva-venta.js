@@ -7,6 +7,8 @@ window.Pages['nueva-venta'] = {
   interesPct: 0,
   descuentoPct: 0,
   uuidOperacionActual: null,
+  _lastStockWarnProdId: null,
+  _lastStockWarnAt: 0,
 
   render() {
     return `
@@ -32,7 +34,7 @@ window.Pages['nueva-venta'] = {
               <div class="search-bar" style="max-width:100%;">
                 <span class="search-icon">${App.icons.search}</span>
                 <input type="text" id="pos-search-input" class="form-input barcode-target"
-                       placeholder="🔍 Buscar producto o escanear código de barras..." autofocus>
+                       placeholder="Buscar producto o escanear código de barras..." autofocus>
               </div>
             </div>
             <div class="pos-product-list" id="pos-product-list">
@@ -133,6 +135,8 @@ window.Pages['nueva-venta'] = {
     this.interesPct = 0;
     this.descuentoPct = 0;
     this.uuidOperacionActual = crypto.randomUUID();
+    this._lastStockWarnProdId = null;
+    this._lastStockWarnAt = 0;
 
     await this.refreshProductosSilencioso();
 
@@ -161,10 +165,12 @@ window.Pages['nueva-venta'] = {
 
         const producto = this.allProductos.find((p) => p.codigo_barras === code);
         if (producto) {
-          this.addToCart(producto);
+          const agregado = this.addToCart(producto);
           searchInput.value = '';
           this.renderProductList(this.allProductos);
-          Toast.success(`${producto.nombre} agregado al carrito.`);
+          if (agregado) {
+            Toast.success(`${producto.nombre} agregado al carrito.`);
+          }
         } else {
           Toast.warning(`Producto con código "${code}" no encontrado.`);
         }
@@ -214,8 +220,10 @@ window.Pages['nueva-venta'] = {
     BarcodeScanner.start((code) => {
       const producto = this.allProductos.find((p) => p.codigo_barras === code);
       if (producto) {
-        this.addToCart(producto);
-        Toast.success(`${producto.nombre} agregado al carrito.`);
+        const agregado = this.addToCart(producto);
+        if (agregado) {
+          Toast.success(`${producto.nombre} agregado al carrito.`);
+        }
       } else {
         Toast.warning(`Código "${code}" no encontrado.`);
       }
@@ -262,6 +270,17 @@ window.Pages['nueva-venta'] = {
     BarcodeScanner.stop();
   },
 
+  notifyStockInsuficiente(productoId, mensaje) {
+    const ahora = Date.now();
+    if (this._lastStockWarnProdId === productoId && ahora - this._lastStockWarnAt < 4000) {
+      this._lastStockWarnAt = ahora;
+      return;
+    }
+    this._lastStockWarnProdId = productoId;
+    this._lastStockWarnAt = ahora;
+    Toast.warning(mensaje);
+  },
+
   renderProductList(productos) {
     const container = document.getElementById('pos-product-list');
     if (!container) return;
@@ -279,19 +298,51 @@ window.Pages['nueva-venta'] = {
 
     container.innerHTML = slice
       .map((p) => {
-        const stock = parseFloat(p.stock);
-        const disabled = stock <= 0 ? 'style="opacity:0.5;pointer-events:none;"' : '';
+        const stock = parseFloat(p.stock) || 0;
+        const stockMinimo = parseFloat(p.stock_minimo) || 0;
+        const sinStock = stock <= 0;
+        const stockBajo = !sinStock && stock <= stockMinimo;
+
+        const itemStyle = sinStock
+          ? 'display:flex; align-items:center; justify-content:space-between; gap:14px; padding:13px 14px; opacity:0.55; pointer-events:none;'
+          : 'display:flex; align-items:center; justify-content:space-between; gap:14px; padding:13px 14px;';
+
+        const codeBadgeStyle = p.codigo_barras
+          ? 'display:inline-flex; align-items:center; gap:4px; width:fit-content; padding:2px 8px; border-radius:7px; font-family:monospace; font-size:11.5px; font-weight:600; letter-spacing:0.3px; background:rgba(37, 99, 235, 0.08); color:#1d4ed8; border:1px solid rgba(37, 99, 235, 0.22);'
+          : 'display:inline-flex; align-items:center; width:fit-content; padding:2px 8px; border-radius:7px; font-size:11px; font-weight:500; background:rgba(100, 116, 139, 0.09); color:#64748b; border:1px solid rgba(100, 116, 139, 0.2);';
+
+        let stockBadgeStyle =
+          'display:inline-flex; align-items:center; gap:4px; padding:4px 10px; border-radius:8px; font-size:12px; white-space:nowrap; flex-shrink:0; margin-right:10px; ';
+        if (sinStock) {
+          stockBadgeStyle += 'background:rgba(220, 38, 38, 0.1); color:#dc2626; border:1px solid rgba(220, 38, 38, 0.28);';
+        } else if (stockBajo) {
+          stockBadgeStyle += 'background:rgba(217, 119, 6, 0.11); color:#b45309; border:1px solid rgba(217, 119, 6, 0.3);';
+        } else {
+          stockBadgeStyle += 'background:rgba(22, 163, 74, 0.1); color:#15803d; border:1px solid rgba(22, 163, 74, 0.26);';
+        }
+
+        const codigoTexto = p.codigo_barras
+          ? `# ${App.escapeHtml(p.codigo_barras)}`
+          : 'Sin código';
 
         return `
-          <div class="pos-product-item" data-product-id="${p.id}" ${disabled}>
-            <div class="pos-product-info">
-              <div class="pos-product-name">${App.escapeHtml(p.nombre)}</div>
-              <div class="pos-product-code">${p.codigo_barras ? App.escapeHtml(p.codigo_barras) : 'Sin código'}</div>
+          <div class="pos-product-item" data-product-id="${p.id}" style="${itemStyle}">
+            <div class="pos-product-info" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:6px;">
+              <div class="pos-product-name" style="font-weight:700; font-size:15.5px; line-height:1.3; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                ${App.escapeHtml(p.nombre)}
+              </div>
+              <div class="pos-product-code" style="${codeBadgeStyle}">
+                ${codigoTexto}
+              </div>
             </div>
-            <div class="pos-product-stock ${stock <= 0 ? 'text-danger' : 'text-muted'}">
-              Stock: ${App.formatQty(stock)}
+            <div style="display:flex; align-items:center; gap:12px; flex-shrink:0;">
+              <span class="pos-product-stock" style="${stockBadgeStyle}">
+                <strong>Stock:</strong> ${App.formatQty(stock)}
+              </span>
+              <div class="pos-product-price" style="font-weight:800; font-size:15.5px; min-width:88px; text-align:right; white-space:nowrap;">
+                ${App.formatCurrency(p.precio_venta)}
+              </div>
             </div>
-            <div class="pos-product-price">${App.formatCurrency(p.precio_venta)}</div>
           </div>
         `;
       })
@@ -306,15 +357,18 @@ window.Pages['nueva-venta'] = {
     if (existing) {
       const newQty = Number((existing.cantidad + 1).toFixed(3));
       if (newQty > stockDisponible) {
-        Toast.warning(`Stock insuficiente para "${liveProd.nombre}".`);
-        return;
+        this.notifyStockInsuficiente(
+          liveProd.id,
+          `Stock insuficiente para "${liveProd.nombre}" (máx. ${App.formatQty(stockDisponible)}).`
+        );
+        return false;
       }
       existing.cantidad = newQty;
       existing.stock_disponible = stockDisponible;
     } else {
       if (stockDisponible <= 0) {
-        Toast.warning(`"${liveProd.nombre}" no tiene stock.`);
-        return;
+        this.notifyStockInsuficiente(liveProd.id, `"${liveProd.nombre}" no tiene stock.`);
+        return false;
       }
       this.cart.push({
         producto_id: liveProd.id,
@@ -325,7 +379,12 @@ window.Pages['nueva-venta'] = {
       });
     }
 
+    if (this._lastStockWarnProdId === liveProd.id) {
+      this._lastStockWarnProdId = null;
+    }
+
     this.renderCart();
+    return true;
   },
 
   setCartQty(productoId, newQty) {
@@ -334,11 +393,16 @@ window.Pages['nueva-venta'] = {
 
     if (!Number.isFinite(newQty) || newQty <= 0) {
       this.cart = this.cart.filter((i) => i.producto_id !== productoId);
+      if (this._lastStockWarnProdId === productoId) this._lastStockWarnProdId = null;
     } else if (newQty > item.stock_disponible) {
-      Toast.warning(`Stock insuficiente. Máximo disponible: ${App.formatQty(item.stock_disponible)}.`);
+      this.notifyStockInsuficiente(
+        productoId,
+        `Stock insuficiente. Máximo disponible: ${App.formatQty(item.stock_disponible)}.`
+      );
       item.cantidad = item.stock_disponible;
     } else {
       item.cantidad = Number(newQty.toFixed(3));
+      if (this._lastStockWarnProdId === productoId) this._lastStockWarnProdId = null;
     }
 
     this.renderCart();
@@ -351,11 +415,16 @@ window.Pages['nueva-venta'] = {
     const newQty = Number((item.cantidad + delta).toFixed(3));
     if (newQty <= 0) {
       this.cart = this.cart.filter((i) => i.producto_id !== productoId);
+      if (this._lastStockWarnProdId === productoId) this._lastStockWarnProdId = null;
     } else if (newQty > item.stock_disponible) {
-      Toast.warning('Stock insuficiente.');
+      this.notifyStockInsuficiente(
+        productoId,
+        `Stock insuficiente. Máximo disponible: ${App.formatQty(item.stock_disponible)}.`
+      );
       return;
     } else {
       item.cantidad = newQty;
+      if (this._lastStockWarnProdId === productoId) this._lastStockWarnProdId = null;
     }
 
     this.renderCart();
@@ -363,12 +432,14 @@ window.Pages['nueva-venta'] = {
 
   removeFromCart(productoId) {
     this.cart = this.cart.filter((i) => i.producto_id !== productoId);
+    if (this._lastStockWarnProdId === productoId) this._lastStockWarnProdId = null;
     this.renderCart();
   },
 
   clearCart() {
     if (this.cart.length === 0) return;
     this.cart = [];
+    this._lastStockWarnProdId = null;
     this.renderCart();
     Toast.warning('Carrito vaciado.');
     document.getElementById('pos-search-input')?.focus();
@@ -429,7 +500,7 @@ window.Pages['nueva-venta'] = {
         return `
           <div class="pos-cart-item">
             <div class="pos-cart-item-info">
-              <div class="pos-cart-item-name">${App.escapeHtml(item.nombre)}</div>
+              <div class="pos-cart-item-name" style="font-size:14px;">${App.escapeHtml(item.nombre)}</div>
               <div class="pos-cart-item-price">${App.formatCurrency(item.precio_unitario)} c/u</div>
             </div>
             <div class="pos-cart-qty">
@@ -594,6 +665,7 @@ window.Pages['nueva-venta'] = {
           this.interesPct = 0;
           this.descuentoPct = 0;
           this.uuidOperacionActual = crypto.randomUUID();
+          this._lastStockWarnProdId = null;
           this.renderCart();
 
           const interesInput = document.getElementById('pos-interes');
