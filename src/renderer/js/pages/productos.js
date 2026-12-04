@@ -45,16 +45,25 @@ window.Pages.productos = {
                      placeholder="Buscar por nombre o código de barras...">
             </div>
           </div>
-          <table>
+          <table style="width:100%; table-layout:fixed; border-collapse:collapse;">
+            <colgroup>
+              <col style="width:14%;">
+              <col style="width:27%;">
+              <col style="width:17%;">
+              <col style="width:11%;">
+              <col style="width:11%;">
+              <col style="width:9%;">
+              <col style="width:11%;">
+            </colgroup>
             <thead>
               <tr>
-                <th>Código</th>
-                <th>Producto</th>
-                <th>Proveedor</th>
-                <th class="text-right">Costo</th>
-                <th class="text-right">Precio</th>
-                <th class="text-right">Stock</th>
-                <th class="text-right">Acciones</th>
+                <th style="text-align:left; vertical-align:middle;">Código</th>
+                <th style="text-align:left; vertical-align:middle;">Producto</th>
+                <th style="text-align:left; vertical-align:middle;">Proveedor</th>
+                <th style="text-align:left; vertical-align:middle;">Costo</th>
+                <th style="text-align:left; vertical-align:middle;">Precio</th>
+                <th style="text-align:left; vertical-align:middle;">Stock</th>
+                <th style="text-align:left; vertical-align:middle;">Acciones</th>
               </tr>
             </thead>
             <tbody id="productos-tbody">
@@ -137,24 +146,35 @@ window.Pages.productos = {
       }
 
       tbody.innerHTML = productos.map(p => {
-        const stock = parseFloat(p.stock);
-        const stockMin = parseFloat(p.stock_minimo);
-        let stockClass = 'stock-ok';
-        if (stock <= 0) stockClass = 'stock-critical';
-        else if (stock <= stockMin) stockClass = 'stock-low';
+        const stock = parseFloat(p.stock) || 0;
+        const stockMin = parseFloat(p.stock_minimo) || 0;
+
+        let stockBadgeStyle =
+          'display:inline-flex; align-items:center; justify-content:center; padding:3px 10px; border-radius:8px; font-size:12.5px; font-weight:700; white-space:nowrap; ';
+        if (stock <= 0) {
+          stockBadgeStyle += 'background:rgba(220, 38, 38, 0.1); color:#dc2626; border:1px solid rgba(220, 38, 38, 0.28);';
+        } else if (stock <= stockMin) {
+          stockBadgeStyle += 'background:rgba(217, 119, 6, 0.11); color:#b45309; border:1px solid rgba(217, 119, 6, 0.3);';
+        } else {
+          stockBadgeStyle += 'background:rgba(22, 163, 74, 0.1); color:#15803d; border:1px solid rgba(22, 163, 74, 0.26);';
+        }
+
+        const codigoHtml = p.codigo_barras
+          ? `<span class="font-bold" style="font-family:inherit; font-weight:700;">${App.escapeHtml(p.codigo_barras)}</span>`
+          : '<span class="text-muted">—</span>';
 
         return `
           <tr>
-            <td><span class="font-mono" style="font-size:12px;">${p.codigo_barras ? App.escapeHtml(p.codigo_barras) : '<span class="text-muted">—</span>'}</span></td>
-            <td class="font-bold">${App.escapeHtml(p.nombre)}</td>
-            <td>${p.proveedor_nombre ? App.escapeHtml(p.proveedor_nombre) : '<span class="text-muted">—</span>'}</td>
-            <td class="text-right">${App.formatCurrency(p.costo)}</td>
-            <td class="text-right font-bold">${App.formatCurrency(p.precio_venta)}</td>
-            <td class="text-right">
-              <span class="${stockClass}">${App.formatQty(stock)}</span>
+            <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${codigoHtml}</td>
+            <td class="font-bold" style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(p.nombre)}">${App.escapeHtml(p.nombre)}</td>
+            <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.proveedor_nombre ? App.escapeHtml(p.proveedor_nombre) : '<span class="text-muted">—</span>'}</td>
+            <td style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.costo)}</td>
+            <td class="font-bold" style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.precio_venta)}</td>
+            <td style="text-align:left; vertical-align:middle; white-space:nowrap;">
+              <span style="${stockBadgeStyle}">${App.formatQty(stock)}</span>
             </td>
-            <td class="text-right">
-              <div class="table-actions" style="justify-content:flex-end;">
+            <td style="text-align:left; vertical-align:middle; white-space:nowrap;">
+              <div class="table-actions" style="display:inline-flex; align-items:center; justify-content:flex-start; gap:4px; margin:0;">
                 <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
                   ${App.icons.edit}
                 </button>

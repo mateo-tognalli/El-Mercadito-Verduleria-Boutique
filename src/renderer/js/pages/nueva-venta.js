@@ -12,6 +12,17 @@ window.Pages['nueva-venta'] = {
 
   render() {
     return `
+      <style>
+        .pos-cart-qty-input::-webkit-outer-spin-button,
+        .pos-cart-qty-input::-webkit-inner-spin-button {
+          -webkit-appearance: none;
+          margin: 0;
+        }
+        .pos-cart-qty-input {
+          -moz-appearance: textfield;
+          appearance: textfield;
+        }
+      </style>
       <div class="page-container" style="padding-bottom:8px;">
         <div class="page-header" style="margin-bottom:16px;">
           <div class="page-header-left">
@@ -34,7 +45,7 @@ window.Pages['nueva-venta'] = {
               <div class="search-bar" style="max-width:100%;">
                 <span class="search-icon">${App.icons.search}</span>
                 <input type="text" id="pos-search-input" class="form-input barcode-target"
-                       placeholder="Buscar producto o escanear código de barras..." autofocus>
+                       placeholder="🔍 Buscar producto o escanear código de barras..." autofocus>
               </div>
             </div>
             <div class="pos-product-list" id="pos-product-list">
@@ -198,7 +209,7 @@ window.Pages['nueva-venta'] = {
     });
     clearCartBtn.addEventListener('click', () => this.clearCart());
 
-    // Delegación de eventos para acciones del carrito (+, -, eliminar, editar cantidad decimal)
+    // Delegación de eventos para acciones del carrito (✕, -, +, editar cantidad)
     const cartContainer = document.getElementById('pos-cart-items');
     cartContainer.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-cart-action]');
@@ -504,16 +515,14 @@ window.Pages['nueva-venta'] = {
               <div class="pos-cart-item-price">${App.formatCurrency(item.precio_unitario)} c/u</div>
             </div>
             <div class="pos-cart-qty">
-              <button type="button" data-cart-action="dec" data-id="${item.producto_id}">−</button>
+              <button type="button" data-cart-action="remove" data-id="${item.producto_id}" title="Quitar producto" style="color:var(--danger, #dc2626);">✕</button>
+              <button type="button" data-cart-action="dec" data-id="${item.producto_id}" title="Disminuir cantidad">−</button>
               <input type="number" class="pos-cart-qty-input" data-id="${item.producto_id}"
                      value="${item.cantidad}" min="0.001" max="${item.stock_disponible}" step="any"
                      style="width:54px; text-align:center; border:1px solid var(--border); border-radius:6px; padding:2px 4px; font-size:13px; font-weight:600;">
-              <button type="button" data-cart-action="inc" data-id="${item.producto_id}">+</button>
+              <button type="button" data-cart-action="inc" data-id="${item.producto_id}" title="Aumentar cantidad">+</button>
             </div>
             <div class="pos-cart-item-subtotal">${App.formatCurrency(subtotal)}</div>
-            <button type="button" class="pos-cart-item-remove" data-cart-action="remove" data-id="${item.producto_id}">
-              ${App.icons.x}
-            </button>
           </div>
         `;
       })
