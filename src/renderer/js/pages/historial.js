@@ -11,6 +11,13 @@ window.Pages.historial = {
   _requestSeq: 0,
   _numeroTimeout: null,
 
+  _fmtFechaHora(valor) {
+    if (typeof formatearFechaHoraAR === 'function') {
+      return formatearFechaHoraAR(valor);
+    }
+    return App.formatDateTime(valor);
+  },
+
   render() {
     return `
       <style>
@@ -401,28 +408,30 @@ window.Pages.historial = {
         return;
       }
 
-      tbody.innerHTML = ventas.map(v => {
-        const badgeClass = v.metodo_pago === 'Efectivo' ? 'badge-success' : 'badge-info';
-        return `
-          <tr>
-            <td><span class="font-bold">#${v.id}</span></td>
-            <td>${App.formatDateTime(v.fecha)}</td>
-            <td>${v.cliente_nombre ? App.escapeHtml(v.cliente_nombre) : '<span class="text-muted">Consumidor Final</span>'}</td>
-            <td><span class="badge ${badgeClass}">${v.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(v.metodo_pago)}</span></td>
-            <td class="text-right font-bold">${App.formatCurrency(v.total)}</td>
-            <td class="text-right">
-              <div class="table-actions" style="justify-content:flex-end;">
-                <button class="btn btn-ghost btn-sm" data-action="detalle" data-id="${v.id}" title="Ver detalle">
-                  ${App.icons.eye}
-                </button>
-                <button class="btn btn-ghost btn-sm" data-action="comprobante" data-id="${v.id}" title="Ver comprobante">
-                  🧾
-                </button>
-              </div>
-            </td>
-          </tr>
-        `;
-      }).join('');
+      tbody.innerHTML = ventas
+        .map((v) => {
+          const badgeClass = v.metodo_pago === 'Efectivo' ? 'badge-success' : 'badge-info';
+          return `
+            <tr>
+              <td><span class="font-bold">#${v.id}</span></td>
+              <td>${this._fmtFechaHora(v.fecha)}</td>
+              <td>${v.cliente_nombre ? App.escapeHtml(v.cliente_nombre) : '<span class="text-muted">Consumidor Final</span>'}</td>
+              <td><span class="badge ${badgeClass}">${v.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(v.metodo_pago)}</span></td>
+              <td class="text-right font-bold">${App.formatCurrency(v.total)}</td>
+              <td class="text-right">
+                <div class="table-actions" style="justify-content:flex-end;">
+                  <button class="btn btn-ghost btn-sm" data-action="detalle" data-id="${v.id}" title="Ver detalle">
+                    ${App.icons.eye}
+                  </button>
+                  <button class="btn btn-ghost btn-sm" data-action="comprobante" data-id="${v.id}" title="Ver comprobante">
+                    🧾
+                  </button>
+                </div>
+              </td>
+            </tr>
+          `;
+        })
+        .join('');
     } catch (error) {
       if (reqId === this._requestSeq) {
         Toast.error('Error al cargar historial: ' + error.message);
@@ -434,7 +443,9 @@ window.Pages.historial = {
     try {
       const venta = await window.api.ventas.obtener(ventaId);
 
-      const itemsHtml = venta.items.map(item => `
+      const itemsHtml = venta.items
+        .map(
+          (item) => `
         <tr>
           <td>${App.escapeHtml(item.producto_nombre)}</td>
           <td class="font-mono" style="font-size:12px;">${item.codigo_barras ? App.escapeHtml(item.codigo_barras) : '—'}</td>
@@ -442,7 +453,9 @@ window.Pages.historial = {
           <td class="text-right">${App.formatCurrency(item.precio_unitario)}</td>
           <td class="text-right font-bold">${App.formatCurrency(item.subtotal)}</td>
         </tr>
-      `).join('');
+      `
+        )
+        .join('');
 
       const subtotal = venta.subtotal != null ? parseFloat(venta.subtotal) : parseFloat(venta.total);
       const interesPct = parseFloat(venta.interes_pct) || 0;
@@ -483,7 +496,7 @@ window.Pages.historial = {
           <div class="d-flex justify-between mb-2" style="gap:24px;">
             <div>
               <span class="text-muted">Fecha:</span><br>
-              <strong>${App.formatDateTime(venta.fecha)}</strong>
+              <strong>${this._fmtFechaHora(venta.fecha)}</strong>
             </div>
             <div>
               <span class="text-muted">Cliente:</span><br>

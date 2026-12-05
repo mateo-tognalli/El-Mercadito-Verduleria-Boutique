@@ -12,6 +12,18 @@ window.Pages.reportes = {
   charts: {},
   _outsideClickHandler: null,
 
+  _fmtFecha(valor, fallback = '-') {
+    if (!valor) return fallback;
+    return typeof formatearFechaAR === 'function' ? formatearFechaAR(valor) : valor;
+  },
+
+  _fmtFechaArchivo(valor, fallback = '') {
+    if (!valor) return fallback;
+    return typeof formatearFechaArchivoAR === 'function'
+      ? formatearFechaArchivoAR(valor)
+      : String(valor).replace(/\//g, '-');
+  },
+
   render() {
     return `
       <style>
@@ -496,7 +508,7 @@ window.Pages.reportes = {
 
   toggleVista() {
     if (!this.vistaGraficos && typeof Chart === 'undefined') {
-      Toast.warning('Chart.js no está cargado. Verificá src/renderer/js/vendor/chart.umd.js en index.html.');
+      Toast.warning('Chart.js no está cargado. Verificá vendor/chart.umd.js en index.html.');
       return;
     }
 
@@ -541,7 +553,9 @@ window.Pages.reportes = {
 
       const rangoEl = document.getElementById('rep-rango-texto');
       if (rangoEl) {
-        rangoEl.textContent = `${filtros.fechaDesde || 'Inicio'} al ${filtros.fechaHasta || 'Hoy'}`;
+        const desdeTxt = this._fmtFecha(filtros.fechaDesde, 'Inicio');
+        const hastaTxt = this._fmtFecha(filtros.fechaHasta, 'Hoy');
+        rangoEl.textContent = `${desdeTxt} al ${hastaTxt}`;
       }
 
       const termSelect = document.getElementById('rep-terminal');
@@ -586,14 +600,14 @@ window.Pages.reportes = {
             .map((p, i) => {
               const gananciaClass = p.ganancia < 0 ? 'text-danger' : 'text-success';
               return `
-                <tr>
-                  <td class="font-bold">${i + 1}</td>
-                  <td class="font-bold">${App.escapeHtml(p.producto_nombre)}</td>
-                  <td class="text-right font-bold">${App.formatQty(p.unidades_vendidas)}</td>
-                  <td class="text-right">${App.formatCurrency(p.ingresos)}</td>
-                  <td class="text-right font-bold ${gananciaClass}">${App.formatCurrency(p.ganancia)}</td>
-                </tr>
-              `;
+                  <tr>
+                    <td class="font-bold">${i + 1}</td>
+                    <td class="font-bold">${App.escapeHtml(p.producto_nombre)}</td>
+                    <td class="text-right font-bold">${App.formatQty(p.unidades_vendidas)}</td>
+                    <td class="text-right">${App.formatCurrency(p.ingresos)}</td>
+                    <td class="text-right font-bold ${gananciaClass}">${App.formatCurrency(p.ganancia)}</td>
+                  </tr>
+                `;
             })
             .join('');
 
@@ -605,14 +619,14 @@ window.Pages.reportes = {
           : porTerminal
             .map(
               (t, i) => `
-                <tr>
-                  <td class="font-bold">${i + 1}</td>
-                  <td class="font-bold">${App.escapeHtml(t.terminal_id)}</td>
-                  <td class="text-right">${t.operaciones}</td>
-                  <td class="text-right">${App.formatCurrency(t.ticket_promedio)}</td>
-                  <td class="text-right font-bold text-primary">${App.formatCurrency(t.total)}</td>
-                </tr>
-              `
+                  <tr>
+                    <td class="font-bold">${i + 1}</td>
+                    <td class="font-bold">${App.escapeHtml(t.terminal_id)}</td>
+                    <td class="text-right">${t.operaciones}</td>
+                    <td class="text-right">${App.formatCurrency(t.ticket_promedio)}</td>
+                    <td class="text-right font-bold text-primary">${App.formatCurrency(t.total)}</td>
+                  </tr>
+                `
             )
             .join('');
 
@@ -624,12 +638,12 @@ window.Pages.reportes = {
           : porMetodo
             .map(
               (m) => `
-                <tr>
-                  <td class="font-bold">${m.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(m.metodo_pago)}</td>
-                  <td class="text-right">${m.operaciones}</td>
-                  <td class="text-right font-bold">${App.formatCurrency(m.total)}</td>
-                </tr>
-              `
+                  <tr>
+                    <td class="font-bold">${m.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(m.metodo_pago)}</td>
+                    <td class="text-right">${m.operaciones}</td>
+                    <td class="text-right font-bold">${App.formatCurrency(m.total)}</td>
+                  </tr>
+                `
             )
             .join('');
 
@@ -654,13 +668,13 @@ window.Pages.reportes = {
     const { serieTemporal, topProductos, porTerminal, porMetodo } = data;
     const palette = ['#16a34a', '#2563eb', '#d97706', '#7c3aed', '#0891b2', '#dc2626', '#059669', '#4f46e5', '#ea580c', '#0d9488'];
 
-    // 1. Gráfico Ingresos por período
+    // 1. Gráfico Ingresos por período (fechas en formato argentino DD/MM/AAAA)
     const ctxIngresos = document.getElementById('chart-ingresos-periodo');
     if (ctxIngresos) {
       this.charts.ingresos = new Chart(ctxIngresos, {
         type: 'bar',
         data: {
-          labels: serieTemporal.length ? serieTemporal.map((s) => s.etiqueta) : ['Sin datos'],
+          labels: serieTemporal.length ? serieTemporal.map((s) => this._fmtFecha(s.etiqueta)) : ['Sin datos'],
           datasets: [
             {
               label: 'Ingresos ($)',
@@ -808,6 +822,9 @@ window.Pages.reportes = {
       const filtros = this.getFiltros();
       const { kpis, topProductos, porTerminal, porMetodo } = this.lastData;
 
+      const desdeAR = this._fmtFecha(filtros.fechaDesde, 'Inicio');
+      const hastaAR = this._fmtFecha(filtros.fechaHasta, 'Hoy');
+
       const kpisHtml = `
         <div class="kpi-grid">
           <div class="kpi"><span>Total Ventas</span><strong>${kpis.cantidad_ventas}</strong></div>
@@ -954,7 +971,7 @@ window.Pages.reportes = {
             <div class="header">
               <div>
                 <h1>Reporte de Ventas y Rentabilidad (${modoLabel})</h1>
-                <div>Período: <strong>${filtros.fechaDesde || 'Inicio'}</strong> al <strong>${filtros.fechaHasta || 'Hoy'}</strong></div>
+                <div>Período: <strong>${desdeAR}</strong> al <strong>${hastaAR}</strong></div>
               </div>
               <div class="meta">
                 <div>Caja: <strong>${App.escapeHtml(filtros.terminalId)}</strong></div>
@@ -968,9 +985,12 @@ window.Pages.reportes = {
       `;
 
       const sufijo = this.vistaGraficos ? 'Graficos' : 'Listas';
+      const desdeArchivo = this._fmtFechaArchivo(filtros.fechaDesde, 'inicio');
+      const hastaArchivo = this._fmtFechaArchivo(filtros.fechaHasta, 'hoy');
+
       const res = await window.api.impresion.generarPDF({
         html: htmlPDF,
-        filename: `Reporte_${sufijo}_${filtros.fechaDesde || 'inicio'}_a_${filtros.fechaHasta || 'hoy'}.pdf`,
+        filename: `Reporte_${sufijo}_${desdeArchivo}_a_${hastaArchivo}.pdf`,
       });
 
       if (res?.success) Toast.success('Reporte PDF generado correctamente.');
