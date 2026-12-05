@@ -2,6 +2,18 @@ const { ipcMain } = require('electron');
 const { query, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
 
+function normalizarAlicuotaIva(valor) {
+  if (valor === null || valor === undefined || valor === '') return 21;
+  const num = Number(valor);
+  return Number.isFinite(num) ? num : 21;
+}
+
+function normalizarNumero(valor, defecto = 0) {
+  if (valor === null || valor === undefined || valor === '') return defecto;
+  const num = Number(valor);
+  return Number.isFinite(num) ? num : defecto;
+}
+
 function registerProductosHandlers() {
   ipcMain.handle('productos:listar', async (_event, filtros = {}) => {
     const params = [];
@@ -70,11 +82,11 @@ function registerProductosHandlers() {
       [
         codigo_barras?.trim() || null,
         nombre.trim(),
-        parseFloat(costo) || 0,
-        parseFloat(precio_venta) || 0,
-        parseFloat(alicuota_iva) || 21,
-        parseFloat(stock) || 0,
-        parseFloat(stock_minimo) || 5,
+        normalizarNumero(costo, 0),
+        normalizarNumero(precio_venta, 0),
+        normalizarAlicuotaIva(alicuota_iva),
+        normalizarNumero(stock, 0),
+        normalizarNumero(stock_minimo, 5),
         proveedor_id || null,
       ]
     );
@@ -106,11 +118,11 @@ function registerProductosHandlers() {
       [
         codigo_barras?.trim() || null,
         nombre.trim(),
-        parseFloat(costo) || 0,
-        parseFloat(precio_venta) || 0,
-        parseFloat(alicuota_iva) || 21,
-        parseFloat(stock) || 0,
-        parseFloat(stock_minimo) || 5,
+        normalizarNumero(costo, 0),
+        normalizarNumero(precio_venta, 0),
+        normalizarAlicuotaIva(alicuota_iva),
+        normalizarNumero(stock, 0),
+        normalizarNumero(stock_minimo, 5),
         proveedor_id || null,
         id,
       ]

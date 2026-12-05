@@ -13,9 +13,6 @@ contextBridge.exposeInMainWorld('api', {
 
   auth: {
     login: (credentials) => ipcRenderer.invoke('auth:login', credentials),
-    enviarCodigo: (email) => ipcRenderer.invoke('auth:enviar-codigo', email),
-    validarCodigo: (data) => ipcRenderer.invoke('auth:validar-codigo', data),
-    cambiarPassword: (data) => ipcRenderer.invoke('auth:cambiar-password', data),
     recuperarMaestro: (data) => ipcRenderer.invoke('auth:recuperar-maestro', data),
   },
 

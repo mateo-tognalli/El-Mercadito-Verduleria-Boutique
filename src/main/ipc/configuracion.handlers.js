@@ -1,6 +1,6 @@
-const { ipcMain, dialog } = require('electron');
+const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('fs');
-const { query } = require('../database');
+const { query, withTransaction } = require('../database');
 const cluster = require('../lan-cluster');
 
 function registerConfiguracionHandlers() {
@@ -29,12 +29,18 @@ function registerConfiguracionHandlers() {
   });
 
   ipcMain.handle('config:guardar', async (_event, entries) => {
-    for (const [clave, valor] of Object.entries(entries || {})) {
-      await query(
-        'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
-        [clave, valor == null ? '' : String(valor)]
-      );
-    }
+    const items = Object.entries(entries || {});
+    if (items.length === 0) return { ok: true };
+
+    await withTransaction(async (conn) => {
+      for (const [clave, valor] of items) {
+        await conn.execute(
+          'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
+          [clave, valor == null ? '' : String(valor)]
+        );
+      }
+    });
+
     cluster.notifyDataMutated('configuracion');
     return { ok: true };
   });
@@ -44,8 +50,9 @@ function registerConfiguracionHandlers() {
     return { ok: true, terminal: cluster.getClusterStatus() };
   });
 
-  ipcMain.handle('config:seleccionarCarpeta', async () => {
-    const { canceled, filePaths } = await dialog.showOpenDialog({
+  ipcMain.handle('config:seleccionarCarpeta', async (event) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
+    const { canceled, filePaths } = await dialog.showOpenDialog(parentWindow, {
       title: 'Seleccionar carpeta de Backup',
       properties: ['openDirectory'],
     });
@@ -53,16 +60,24 @@ function registerConfiguracionHandlers() {
     return { ok: true, folderPath: filePaths[0] };
   });
 
-  ipcMain.handle('config:cargar-certificado-arca', async (_event, { tipo }) => {
+  ipcMain.handle('config:cargar-certificado-arca', async (event, { tipo }) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
     const ext = tipo === 'key' ? ['key', 'pem'] : ['crt', 'pem'];
-    const { canceled, filePaths } = await dialog.showOpenDialog({
+    const { canceled, filePaths } = await dialog.showOpenDialog(parentWindow, {
       title: tipo === 'key' ? 'Seleccionar Clave Privada (.key)' : 'Seleccionar Certificado ARCA (.crt)',
       properties: ['openFile'],
       filters: [{ name: 'Certificados', extensions: ext }],
     });
     if (canceled || !filePaths[0]) return { ok: false, canceled: true };
 
-    const contenido = fs.readFileSync(filePaths[0], 'utf8');
+    const contenido = fs.readFileSync(filePaths[0], 'utf8').trim();
+    if (tipo === 'key' && !contenido.includes('PRIVATE KEY-----')) {
+      throw new Error('El archivo seleccionado no contiene una clave privada PEM válida.');
+    }
+    if (tipo !== 'key' && !contenido.includes('BEGIN CERTIFICATE-----')) {
+      throw new Error('El archivo seleccionado no contiene un certificado X.509 PEM válido.');
+    }
+
     const claveDb = tipo === 'key' ? 'arca_key_pem' : 'arca_cert_pem';
     await query(
       'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',

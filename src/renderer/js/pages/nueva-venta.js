@@ -4,6 +4,7 @@ window.Pages['nueva-venta'] = {
   cart: [],
   metodoPago: 'Efectivo',
   allProductos: [],
+  allClientes: [],
   interesPct: 0,
   descuentoPct: 0,
   uuidOperacionActual: null,
@@ -103,7 +104,7 @@ window.Pages['nueva-venta'] = {
                     </div>
                     <div class="pos-totales-row">
                       <span class="pos-totales-label">Interés</span>
-                      <span class="pos-totales-value" id="totales-interes">$ 0</span>
+                      <span class="pos-totales-value" id="totales-interes">$ 0,00</span>
                     </div>
                     <div class="pos-totales-row pos-totales-row-bold">
                       <span class="pos-totales-label">Total</span>
@@ -111,7 +112,7 @@ window.Pages['nueva-venta'] = {
                     </div>
                     <div class="pos-totales-row">
                       <span class="pos-totales-label">Desc.</span>
-                      <span class="pos-totales-value" id="totales-descuento">$ 0</span>
+                      <span class="pos-totales-value" id="totales-descuento">$ 0,00</span>
                     </div>
                     <div class="pos-totales-row pos-totales-row-final">
                       <span class="pos-totales-label">Total</span>
@@ -149,7 +150,10 @@ window.Pages['nueva-venta'] = {
     this._lastStockWarnProdId = null;
     this._lastStockWarnAt = 0;
 
-    await this.refreshProductosSilencioso();
+    await Promise.all([
+      this.refreshProductosSilencioso(),
+      this.refreshClientesSilencioso(),
+    ]);
 
     const searchInput = document.getElementById('pos-search-input');
     this._searchTimeout = null;
@@ -273,6 +277,16 @@ window.Pages['nueva-venta'] = {
       this.renderProductList(filtered);
     } catch (e) {
       Toast.error('Error al cargar productos: ' + e.message);
+    }
+  },
+
+  async refreshClientesSilencioso() {
+    try {
+      if (!window.api?.clientes?.listar) return;
+      const res = await window.api.clientes.listar({});
+      this.allClientes = res.items || res || [];
+    } catch (_e) {
+      this.allClientes = [];
     }
   },
 
@@ -543,7 +557,16 @@ window.Pages['nueva-venta'] = {
   async confirmarVenta() {
     if (this.cart.length === 0) return;
 
+    await this.refreshClientesSilencioso();
     const { subtotal, interesAmount, descuentoAmount, totalFinal } = this.calcularTotales();
+
+    const clientesOptions = this.allClientes
+      .map((c) => {
+        const doc = c.dni_cuit || c.cuit || c.dni || c.documento || '';
+        const label = doc ? `${c.nombre} (${doc})` : c.nombre;
+        return `<option value="${c.id}">${App.escapeHtml(label)}</option>`;
+      })
+      .join('');
 
     const itemsTableHTML = `
       <table style="width:100%; margin-bottom:12px;">
@@ -616,13 +639,32 @@ window.Pages['nueva-venta'] = {
         </div>
         ${itemsTableHTML}
         ${totalesHTML}
-        <div class="form-row mt-2" style="background:var(--bg); padding:12px; border-radius:8px;">
+        <div style="background:var(--bg); padding:12px; border-radius:8px; margin-top:12px; display:flex; flex-direction:column; gap:10px;">
           <div class="form-group" style="margin-bottom:0;">
-            <label class="form-label">CUIT / DNI Receptor (Opcional ARCA)</label>
-            <input type="text" id="modal-doc-nro" class="form-input" placeholder="0 = Consumidor Final">
+            <label class="form-label">Cliente (Opcional)</label>
+            <select id="modal-cliente-id" class="form-select">
+              <option value="">Consumidor Final (sin cliente asignado)</option>
+              ${clientesOptions}
+            </select>
           </div>
-          <div class="form-group" style="margin-bottom:0; display:flex; align-items:flex-end;">
-            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; padding-bottom:10px;">
+          <div class="form-row">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">CUIT / DNI Receptor (ARCA)</label>
+              <input type="text" id="modal-doc-nro" class="form-input" placeholder="0 = Consumidor Final">
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Condición IVA Receptor</label>
+              <select id="modal-condicion-iva" class="form-select">
+                <option value="5">Consumidor Final (5)</option>
+                <option value="6">Responsable Monotributo (6)</option>
+                <option value="1">IVA Responsable Inscripto (1)</option>
+                <option value="4">IVA Sujeto Exento (4)</option>
+                <option value="13">Monotributista Social (13)</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; padding-top:4px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600;">
               <input type="checkbox" id="modal-emitir-arca"> Emitir Factura Electrónica ARCA
             </label>
           </div>
@@ -630,21 +672,64 @@ window.Pages['nueva-venta'] = {
       `,
       saveText: 'Realizar Venta',
       saveClass: 'btn-primary',
+      onOpen: () => {
+        const selectCliente = document.getElementById('modal-cliente-id');
+        const inputDoc = document.getElementById('modal-doc-nro');
+        const selectCondIva = document.getElementById('modal-condicion-iva');
+
+        const sincronizarCondicionDesdeDoc = (rawVal) => {
+          const limpio = String(rawVal || '').replace(/\D/g, '');
+          if (limpio.length === 11) {
+            if (selectCondIva && selectCondIva.value === '5') {
+              selectCondIva.value = '6';
+            }
+          } else if (selectCondIva) {
+            selectCondIva.value = '5';
+          }
+        };
+
+        inputDoc?.addEventListener('input', (e) => {
+          sincronizarCondicionDesdeDoc(e.target.value);
+        });
+
+        selectCliente?.addEventListener('change', (e) => {
+          const cId = Number(e.target.value);
+          if (!cId) {
+            if (inputDoc) inputDoc.value = '';
+            if (selectCondIva) selectCondIva.value = '5';
+            return;
+          }
+          const cli = this.allClientes.find((c) => Number(c.id) === cId);
+          const docCliente = cli ? (cli.dni_cuit || cli.cuit || cli.dni || cli.documento || '') : '';
+          if (inputDoc) {
+            inputDoc.value = String(docCliente).replace(/\D/g, '');
+            sincronizarCondicionDesdeDoc(inputDoc.value);
+          }
+        });
+      },
       onSave: async () => {
         try {
           Modal.setLoading(true);
 
+          const clienteIdRaw = document.getElementById('modal-cliente-id')?.value || '';
+          const clienteId = clienteIdRaw ? Number(clienteIdRaw) : null;
           const docNroRaw = (document.getElementById('modal-doc-nro')?.value || '').replace(/\D/g, '');
           const emitirArca = Boolean(document.getElementById('modal-emitir-arca')?.checked);
+
           let docTipo = 99;
           if (docNroRaw.length === 11) docTipo = 80;
           else if (docNroRaw.length >= 7) docTipo = 96;
 
+          const condicionIvaSeleccionada =
+            Number(document.getElementById('modal-condicion-iva')?.value) ||
+            (docTipo === 80 ? 6 : 5);
+
           const ventaData = {
             uuid_operacion: this.uuidOperacionActual,
-            cliente_id: null,
+            cliente_id: clienteId,
             cliente_doc_tipo: docTipo,
             cliente_doc_nro: docNroRaw || '0',
+            cliente_condicion_iva: condicionIvaSeleccionada,
             metodo_pago: this.metodoPago,
             subtotal,
             interes_pct: this.interesPct,

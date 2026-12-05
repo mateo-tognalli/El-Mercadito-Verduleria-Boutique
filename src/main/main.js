@@ -29,9 +29,9 @@ if (!gotTheLock) {
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1320,
-    height: 820,
+    height: 760,
     minWidth: 1024,
-    minHeight: 700,
+    minHeight: 650,
     title: 'El Mercadito — Sistema de Ventas',
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'logo.png'),
     webPreferences: {
@@ -40,6 +40,14 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  // Bloquear navegación externa o apertura de ventanas no controladas
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) {
+      event.preventDefault();
+    }
   });
 
   mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -86,8 +94,8 @@ app.whenReady().then(async () => {
       `No se pudo inicializar el sistema o la base de datos.\n\nDetalle: ${err.message}`
     );
     isQuitting = true;
-    await cluster.stop();
-    await mysqlEmbedded.stop();
+    await cluster.stop().catch(() => { });
+    await mysqlEmbedded.stop().catch(() => { });
     app.quit();
     return;
   }
@@ -106,15 +114,20 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async (event) => {
-  if (isQuitting) return;
+  if (!gotTheLock || isQuitting) return;
   event.preventDefault();
   isQuitting = true;
 
-  try {
-    await cluster.stop();
-    await closePool();
-  } finally {
-    await mysqlEmbedded.stop();
-    app.quit();
-  }
+  const shutdownWork = (async () => {
+    try {
+      await cluster.stop();
+      await closePool();
+    } finally {
+      await mysqlEmbedded.stop();
+    }
+  })();
+
+  const timeoutGuard = new Promise((resolve) => setTimeout(resolve, 5000));
+  await Promise.race([shutdownWork, timeoutGuard]).catch(() => { });
+  app.quit();
 });

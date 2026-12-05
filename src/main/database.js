@@ -4,7 +4,7 @@ const cluster = require('./lan-cluster');
 class ResilientDatabase {
   constructor() {
     this.pool = null;
-    this.currentHost = null;
+    this.currentConfigKey = null;
 
     this.query = this.query.bind(this);
     this.execute = this.execute.bind(this);
@@ -26,8 +26,13 @@ class ResilientDatabase {
   }
 
   rebuildPool(connConfig) {
+    const configKey = `${connConfig.host}:${connConfig.port}:${connConfig.user}:${connConfig.database}`;
+    if (this.pool && this.currentConfigKey === configKey) {
+      return;
+    }
+
     const oldPool = this.pool;
-    this.currentHost = connConfig.host;
+    this.currentConfigKey = configKey;
 
     this.pool = mysql.createPool({
       host: connConfig.host,
@@ -40,11 +45,11 @@ class ResilientDatabase {
       queueLimit: 0,
       connectTimeout: 3000,
       enableKeepAlive: true,
-      keepAliveInitialDelay: 5000
+      keepAliveInitialDelay: 5000,
     });
 
     if (oldPool) {
-      oldPool.end().catch(() => {});
+      oldPool.end().catch(() => { });
     }
   }
 
@@ -66,21 +71,31 @@ class ResilientDatabase {
 
   async closePool() {
     if (this.pool) {
-      await this.pool.end().catch(() => {});
+      const poolToClose = this.pool;
       this.pool = null;
+      this.currentConfigKey = null;
+      await poolToClose.end().catch(() => { });
     }
   }
 
   isNetworkFailure(err) {
     const transientCodes = new Set([
       'ECONNREFUSED',
+      'ECONNRESET',
+      'EPIPE',
       'ETIMEDOUT',
       'EHOSTUNREACH',
       'ENETUNREACH',
       'PROTOCOL_CONNECTION_LOST',
-      'ER_SERVER_SHUTDOWN'
+      'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR',
+      'PROTOCOL_ENQUEUE_AFTER_QUIT',
+      'ER_SERVER_SHUTDOWN',
+      'POOL_CLOSED',
     ]);
-    return transientCodes.has(err?.code);
+    return (
+      transientCodes.has(err?.code) ||
+      String(err?.message || '').includes('Pool is closed')
+    );
   }
 
   isDeadlockFailure(err) {
@@ -110,7 +125,7 @@ class ResilientDatabase {
           await conn.commit();
           return result;
         } catch (err) {
-          await conn.rollback().catch(() => {});
+          await conn.rollback().catch(() => { });
           if (this.isDeadlockFailure(err) && dlAttempt < maxDeadlockRetries) {
             await new Promise((r) => setTimeout(r, 50 + Math.floor(Math.random() * 100)));
             continue;
@@ -134,7 +149,7 @@ class ResilientDatabase {
           throw err;
         }
         if (cluster.role === 'SLAVE') {
-          cluster.triggerFailoverElection().catch(() => {});
+          cluster.triggerFailoverElection().catch(() => { });
         }
         await new Promise((r) => setTimeout(r, 1100));
       }
@@ -157,14 +172,14 @@ class ResilientDatabase {
     const [items] = await this.query(`${dataSql} LIMIT ? OFFSET ?`, [
       ...params,
       paginacion.limite,
-      paginacion.offset
+      paginacion.offset,
     ]);
     return {
       items,
       total: totalNum,
       pagina: paginacion.pagina,
       limite: paginacion.limite,
-      totalPaginas
+      totalPaginas,
     };
   }
 }

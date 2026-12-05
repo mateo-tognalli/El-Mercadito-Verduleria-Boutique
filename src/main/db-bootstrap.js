@@ -38,6 +38,7 @@ async function bootstrapDatabase(connConfig) {
       { table: 'ventas', col: 'terminal_id', def: "VARCHAR(64) NOT NULL DEFAULT 'CAJA-01'" },
       { table: 'ventas', col: 'cliente_doc_tipo', def: 'INT NOT NULL DEFAULT 99' },
       { table: 'ventas', col: 'cliente_doc_nro', def: "VARCHAR(20) NOT NULL DEFAULT '0'" },
+      { table: 'ventas', col: 'cliente_condicion_iva', def: 'INT NOT NULL DEFAULT 5' },
       { table: 'ventas', col: 'subtotal', def: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' },
       { table: 'ventas', col: 'interes_pct', def: 'DECIMAL(5,2) NOT NULL DEFAULT 0.00' },
       { table: 'ventas', col: 'descuento_pct', def: 'DECIMAL(5,2) NOT NULL DEFAULT 0.00' },
@@ -48,7 +49,8 @@ async function bootstrapDatabase(connConfig) {
       { table: 'compras', col: 'uuid_operacion', def: 'VARCHAR(36) NULL' },
       { table: 'compras', col: 'terminal_id', def: "VARCHAR(64) NOT NULL DEFAULT 'CAJA-01'" },
       { table: 'compras', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
-      { table: 'compras_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' }
+      { table: 'compras_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'facturas_arca', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' }
     ];
 
     for (const item of alterChecks) {
@@ -58,11 +60,26 @@ async function bootstrapDatabase(connConfig) {
       }
     }
 
-    // Asegurar índice único en compras.uuid_operacion y clave arca_access_token en DBs existentes
+    // Asegurar soporte decimal (hasta 3 decimales) en stock de productos
+    await conn.query(`
+      ALTER TABLE \`productos\`
+      MODIFY COLUMN \`stock\` DECIMAL(10,3) NOT NULL DEFAULT 0.000,
+      MODIFY COLUMN \`stock_minimo\` DECIMAL(10,3) NOT NULL DEFAULT 5.000
+    `);
+
+    // Asegurar índice único en ventas.uuid_operacion y compras.uuid_operacion
+    await conn.query("UPDATE `ventas` SET `uuid_operacion` = UUID() WHERE `uuid_operacion` IS NULL OR `uuid_operacion` = ''");
+    const [ventasIdx] = await conn.query("SHOW INDEX FROM `ventas` WHERE Column_name = 'uuid_operacion'");
+    if (ventasIdx.length === 0) {
+      await conn.query('ALTER TABLE `ventas` ADD UNIQUE INDEX `uq_ventas_uuid` (`uuid_operacion`)');
+    }
+
+    await conn.query("UPDATE `compras` SET `uuid_operacion` = UUID() WHERE `uuid_operacion` IS NULL OR `uuid_operacion` = ''");
     const [comprasIdx] = await conn.query("SHOW INDEX FROM `compras` WHERE Column_name = 'uuid_operacion'");
     if (comprasIdx.length === 0) {
       await conn.query('ALTER TABLE `compras` ADD UNIQUE INDEX `uq_compras_uuid` (`uuid_operacion`)');
     }
+
     await conn.query("INSERT IGNORE INTO configuracion (clave, valor) VALUES ('arca_access_token', '')");
 
     // Asegurar vistas actualizadas

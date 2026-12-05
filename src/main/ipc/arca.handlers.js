@@ -64,10 +64,17 @@ function registerArcaHandlers() {
       const cbteTipo =
         Number(cbteTipoForzado) || (esMonotributo ? 11 : docTipo === 80 ? 1 : 6);
 
-      // Condición frente al IVA del receptor (obligatorio en WSFEv1):
-      // 1 = Responsable Inscripto | 5 = Consumidor Final | 6 = Responsable Monotributo
+      // Condición frente al IVA del receptor (RG 5616 WSFEv1):
+      // 1 = Responsable Inscripto | 4 = Sujeto Exento | 5 = Consumidor Final | 6 = Monotributo | 13 = Monotributista Social
+      const condGuardada = Number(venta.cliente_condicion_iva);
       const condicionIvaReceptor =
-        cbteTipo === 1 ? 1 : docTipo === 80 ? 6 : 5;
+        Number.isFinite(condGuardada) && condGuardada > 0
+          ? condGuardada
+          : cbteTipo === 1
+            ? 1
+            : docTipo === 80
+              ? 6
+              : 5;
 
       const afipOptions = {
         CUIT: cuit,
@@ -98,7 +105,8 @@ function registerArcaHandlers() {
 
         for (const item of detalles) {
           const brutoAjustado = Number(item.subtotal) * factorAjuste;
-          const alic = Number(item.alicuota_iva || 21);
+          const alicRaw = Number(item.alicuota_iva);
+          const alic = Number.isFinite(alicRaw) ? alicRaw : 21;
           const idAfip = alic === 10.5 ? 4 : alic === 27 ? 6 : alic === 0 ? 3 : 5;
           const neto = Number((brutoAjustado / (1 + alic / 100)).toFixed(2));
           const iva = Number((brutoAjustado - neto).toFixed(2));

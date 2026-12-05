@@ -24,7 +24,6 @@
     "dotenv": "^16.4.7",
     "exceljs": "^4.4.0",
     "mysql2": "^3.11.5",
-    "nodemailer": "^6.9.16",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
@@ -68,11 +67,12 @@
     },
     "nsis": {
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "El Mercadito POS"
+      "shortcutName": "El Mercadito POS",
+      "include": "build/installer.nsh"
     }
   }
 }

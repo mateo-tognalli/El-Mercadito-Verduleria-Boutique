@@ -68,6 +68,7 @@ function registerVentasHandlers() {
       cliente_id = null,
       cliente_doc_tipo = 99,
       cliente_doc_nro = '0',
+      cliente_condicion_iva = null,
       metodo_pago = 'Efectivo',
       interes_pct = 0,
       descuento_pct = 0,
@@ -80,6 +81,14 @@ function registerVentasHandlers() {
 
     const opUuid = uuid_operacion || crypto.randomUUID();
     const terminalId = cluster.nodeIdentity.terminalName;
+    const docTipoNum = Number(cliente_doc_tipo) || 99;
+    const condIvaNum = Number(cliente_condicion_iva);
+    const condicionIvaFinal =
+      Number.isFinite(condIvaNum) && condIvaNum > 0
+        ? condIvaNum
+        : docTipoNum === 80
+          ? 6
+          : 5;
 
     // Ordenar items por producto_id para evitar deadlocks en bloqueos FOR UPDATE concurrentes
     const sortedItems = [...items].sort((a, b) => Number(a.producto_id) - Number(b.producto_id));
@@ -131,12 +140,15 @@ function registerVentasHandlers() {
           const subItem = Number((precioUnit * cantidad).toFixed(2));
           subtotalCalculado += subItem;
 
+          const alicProd = Number(prod.alicuota_iva);
+          const alicuotaIvaFinal = Number.isFinite(alicProd) ? alicProd : 21;
+
           detallesValidados.push({
             producto_id: prod.id,
             cantidad,
             costo_unitario: Number(prod.costo) || 0,
             precio_unitario: precioUnit,
-            alicuota_iva: Number(prod.alicuota_iva) || 21,
+            alicuota_iva: alicuotaIvaFinal,
             subtotal: subItem,
           });
         }
@@ -150,15 +162,16 @@ function registerVentasHandlers() {
 
         const [ventaRes] = await conn.query(
           `INSERT INTO ventas
-            (uuid_operacion, terminal_id, cliente_id, cliente_doc_tipo, cliente_doc_nro,
+            (uuid_operacion, terminal_id, cliente_id, cliente_doc_tipo, cliente_doc_nro, cliente_condicion_iva,
              metodo_pago, subtotal, interes_pct, descuento_pct, total)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             opUuid,
             terminalId,
             cliente_id || null,
-            Number(cliente_doc_tipo) || 99,
+            docTipoNum,
             String(cliente_doc_nro || '0').trim(),
+            condicionIvaFinal,
             metodo_pago,
             Number(subtotalCalculado.toFixed(2)),
             intPct,
@@ -218,6 +231,7 @@ function registerVentasHandlers() {
     }
 
     cluster.notifyDataMutated('ventas');
+    cluster.notifyDataMutated('productos');
     return resultado;
   });
 
@@ -259,13 +273,13 @@ function registerVentasHandlers() {
 
     const facturaArca = venta.cae
       ? {
-          cae: venta.cae,
-          cae_vto: venta.cae_vto,
-          pto_vta: venta.pto_vta,
-          cbte_tipo: venta.cbte_tipo,
-          cbte_nro: venta.cbte_nro,
-          qr_url: venta.qr_url,
-        }
+        cae: venta.cae,
+        cae_vto: venta.cae_vto,
+        pto_vta: venta.pto_vta,
+        cbte_tipo: venta.cbte_tipo,
+        cbte_nro: venta.cbte_nro,
+        qr_url: venta.qr_url,
+      }
       : null;
 
     return {

@@ -489,26 +489,40 @@ window.Pages.historial = {
         totalesHTML += `</div>`;
       }
 
+      const arcaHtml = venta.cae
+        ? `<div style="margin-top:10px; padding:8px 12px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; font-size:12.5px; color:#166534;">
+             <strong>Factura Electrónica ARCA:</strong> Tipo ${App.escapeHtml(String(venta.cbte_tipo || ''))}
+             ${String(venta.pto_vta || 0).padStart(4, '0')}-${String(venta.cbte_nro || 0).padStart(8, '0')}
+             &nbsp;•&nbsp; <strong>CAE:</strong> <span class="font-mono">${App.escapeHtml(venta.cae)}</span>
+           </div>`
+        : '';
+
       Modal.open({
         title: `Venta #${venta.id}`,
         size: 'lg',
         body: `
-          <div class="d-flex justify-between mb-2" style="gap:24px;">
+          <div class="d-flex justify-between mb-2" style="gap:24px; flex-wrap:wrap;">
             <div>
               <span class="text-muted">Fecha:</span><br>
               <strong>${this._fmtFechaHora(venta.fecha)}</strong>
             </div>
             <div>
               <span class="text-muted">Cliente:</span><br>
-              <strong>${venta.cliente_nombre || 'Consumidor Final'}</strong>
+              <strong>${App.escapeHtml(venta.cliente_nombre || 'Consumidor Final')}</strong>
+            </div>
+            <div>
+              <span class="text-muted">Caja:</span><br>
+              <strong>${App.escapeHtml(venta.terminal_id || 'SIN ASIGNAR')}</strong>
             </div>
             <div>
               <span class="text-muted">Método:</span><br>
               <span class="badge ${venta.metodo_pago === 'Efectivo' ? 'badge-success' : 'badge-info'}">
-                ${venta.metodo_pago}
+                ${App.escapeHtml(venta.metodo_pago || '')}
               </span>
             </div>
           </div>
+
+          ${arcaHtml}
 
           <table style="margin-top:16px;">
             <thead>

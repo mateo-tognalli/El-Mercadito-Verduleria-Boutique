@@ -11,6 +11,12 @@ window.Pages.productos = {
   pagina: 1,
   limite: 50,
 
+  parseStockDecimal(val, fallback = 0) {
+    if (val === '' || val === null || val === undefined) return fallback;
+    const num = Number(String(val).replace(',', '.'));
+    return Number.isFinite(num) ? Math.max(0, Math.round(num * 1000) / 1000) : fallback;
+  },
+
   render() {
     return `
       <div class="page-container">
@@ -211,13 +217,13 @@ window.Pages.productos = {
     ).join('');
 
     const currentIva = parseFloat(data.alicuota_iva ?? 21);
-    const stockEntero =
+    const stockDecimal =
       data.stock !== '' && data.stock !== null && data.stock !== undefined
-        ? Math.max(0, Math.round(Number(data.stock) || 0))
+        ? this.parseStockDecimal(data.stock, 0)
         : '';
-    const stockMinEntero =
+    const stockMinDecimal =
       data.stock_minimo !== '' && data.stock_minimo !== null && data.stock_minimo !== undefined
-        ? Math.max(0, Math.round(Number(data.stock_minimo) || 0))
+        ? this.parseStockDecimal(data.stock_minimo, 5)
         : 5;
 
     Modal.open({
@@ -261,12 +267,12 @@ window.Pages.productos = {
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label class="form-label">Stock Actual</label>
-            <input type="number" id="form-stock" class="form-input" value="${stockEntero}" placeholder="0" step="1" min="0" inputmode="numeric">
+            <label class="form-label">Stock Actual (unidades o kg)</label>
+            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="0.001" min="0" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Stock Mínimo (alerta)</label>
-            <input type="number" id="form-stock-min" class="form-input" value="${stockMinEntero}" placeholder="5" step="1" min="0" inputmode="numeric">
+            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="0.001" min="0" inputmode="decimal">
           </div>
         </div>
       `,
@@ -281,8 +287,8 @@ window.Pages.productos = {
           costo: document.getElementById('form-costo').value,
           precio_venta: document.getElementById('form-precio').value,
           alicuota_iva: document.getElementById('form-iva').value,
-          stock: rawStock === '' ? '0' : String(Math.max(0, Math.round(Number(rawStock) || 0))),
-          stock_minimo: rawStockMin === '' ? '0' : String(Math.max(0, Math.round(Number(rawStockMin) || 0))),
+          stock: rawStock === '' ? '0' : String(this.parseStockDecimal(rawStock, 0)),
+          stock_minimo: rawStockMin === '' ? '0' : String(this.parseStockDecimal(rawStockMin, 0)),
           proveedor_id: document.getElementById('form-proveedor').value || null,
         };
 
@@ -308,25 +314,18 @@ window.Pages.productos = {
         }
       },
       onOpen: () => {
-        const bindEntero = (inputId) => {
+        const bindDecimal = (inputId) => {
           const input = document.getElementById(inputId);
           if (!input) return;
           input.addEventListener('keydown', (e) => {
-            if (e.key === '.' || e.key === ',' || e.key === '-' || e.key === 'e' || e.key === 'E') {
+            if (e.key === '-' || e.key === 'e' || e.key === 'E') {
               e.preventDefault();
-            }
-          });
-          input.addEventListener('input', () => {
-            if (input.value === '') return;
-            const limpio = input.value.replace(/[^\d]/g, '');
-            if (input.value !== limpio) {
-              input.value = limpio;
             }
           });
         };
 
-        bindEntero('form-stock');
-        bindEntero('form-stock-min');
+        bindDecimal('form-stock');
+        bindDecimal('form-stock-min');
         document.getElementById('form-codigo').focus();
       },
     });

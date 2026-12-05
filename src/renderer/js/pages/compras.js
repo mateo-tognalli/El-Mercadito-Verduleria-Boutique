@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/compras.js
-// Registro de compras (ingreso de mercadería)
+// Registro e historial de compras (ingreso de mercadería)
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -10,6 +10,9 @@ window.Pages.compras = {
   proveedoresList: [],
   productosList: [],
   uuidOperacionActual: null,
+  filtrosHistorial: {},
+  pagina: 1,
+  limite: 25,
 
   render() {
     return `
@@ -24,12 +27,15 @@ window.Pages.compras = {
             </div>
             <div>
               <h1 class="page-title">Compras</h1>
-              <p class="page-subtitle">Registrar ingreso de mercadería</p>
+              <p class="page-subtitle">Registrar ingreso de mercadería y consultar historial</p>
             </div>
           </div>
         </div>
 
-        <div class="card" style="max-width:900px;">
+        <div class="card mb-3" style="max-width:980px;">
+          <div class="card-header">
+            <span class="card-title">Nueva Compra</span>
+          </div>
           <div class="card-body">
             <!-- Proveedor -->
             <div class="form-row">
@@ -41,7 +47,7 @@ window.Pages.compras = {
               </div>
               <div class="form-group">
                 <label class="form-label">Observaciones</label>
-                <input type="text" id="compra-obs" class="form-input" placeholder="Nota opcional">
+                <input type="text" id="compra-obs" class="form-input" placeholder="Nota opcional (ej: Remito #1234)">
               </div>
             </div>
 
@@ -55,11 +61,11 @@ window.Pages.compras = {
                   </select>
                 </div>
                 <div class="form-group" style="margin-bottom:0;">
-                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.1" step="0.1">
+                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.001" step="0.001" inputmode="decimal">
                 </div>
                 <div class="form-group" style="margin-bottom:0; display:flex; gap:8px;">
-                  <input type="number" id="compra-costo" class="form-input" placeholder="Costo unit." min="0" step="0.01">
-                  <button class="btn btn-primary" id="btn-agregar-item" style="flex-shrink:0;">
+                  <input type="number" id="compra-costo" class="form-input" placeholder="Costo unit." min="0" step="0.01" inputmode="decimal">
+                  <button type="button" class="btn btn-primary" id="btn-agregar-item" title="Agregar a la lista" style="flex-shrink:0;">
                     ${App.icons.plus}
                   </button>
                 </div>
@@ -74,7 +80,7 @@ window.Pages.compras = {
                   <th class="text-right">Cantidad</th>
                   <th class="text-right">Costo Unit.</th>
                   <th class="text-right">Subtotal</th>
-                  <th></th>
+                  <th style="width:48px;"></th>
                 </tr>
               </thead>
               <tbody id="compra-items-tbody">
@@ -91,11 +97,45 @@ window.Pages.compras = {
 
             <!-- Botón registrar -->
             <div style="margin-top:20px; text-align:right;">
-              <button class="btn btn-primary btn-lg" id="btn-registrar-compra" disabled>
+              <button type="button" class="btn btn-primary btn-lg" id="btn-registrar-compra" disabled>
                 Registrar Compra
               </button>
             </div>
           </div>
+        </div>
+
+        <!-- Historial de Compras -->
+        <div class="table-container" style="max-width:980px;">
+          <div class="table-toolbar" style="flex-wrap:wrap;">
+            <div class="card-title">Historial de Compras</div>
+            <div class="filter-bar">
+              <select id="filtro-compra-proveedor" class="form-select">
+                <option value="">Todos los proveedores</option>
+              </select>
+              <input type="date" id="filtro-compra-desde" class="form-input" title="Fecha desde">
+              <input type="date" id="filtro-compra-hasta" class="form-input" title="Fecha hasta">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-limpiar-filtros-compras">
+                Limpiar
+              </button>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="width:70px;">N°</th>
+                <th>Fecha</th>
+                <th>Terminal</th>
+                <th>Proveedor</th>
+                <th>Observaciones</th>
+                <th class="text-right">Total</th>
+                <th style="width:80px;">Detalle</th>
+              </tr>
+            </thead>
+            <tbody id="compras-historial-tbody">
+              <tr><td colspan="7" class="table-empty"><p>Cargando historial...</p></td></tr>
+            </tbody>
+          </table>
+          <div id="compras-pagination"></div>
         </div>
       </div>
     `;
@@ -103,6 +143,8 @@ window.Pages.compras = {
 
   async init() {
     this.items = [];
+    this.filtrosHistorial = {};
+    this.pagina = 1;
     this.uuidOperacionActual = crypto.randomUUID();
 
     await this.loadData();
@@ -113,12 +155,23 @@ window.Pages.compras = {
       if (opt && opt.dataset.costo) {
         document.getElementById('compra-costo').value = opt.dataset.costo;
       }
+      document.getElementById('compra-cantidad')?.focus();
+    });
+
+    // Atajo Enter en cantidad o costo
+    ['compra-cantidad', 'compra-costo'].forEach((inputId) => {
+      document.getElementById(inputId)?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          this.addItem();
+        }
+      });
     });
 
     // Agregar ítem
     document.getElementById('btn-agregar-item').addEventListener('click', () => this.addItem());
 
-    // Delegación para eliminar ítem
+    // Delegación para eliminar ítem del carrito de compra
     document.getElementById('compra-items-tbody').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-remove-index]');
       if (!btn) return;
@@ -127,6 +180,38 @@ window.Pages.compras = {
 
     // Registrar compra
     document.getElementById('btn-registrar-compra').addEventListener('click', () => this.registrarCompra());
+
+    // Filtros de historial
+    const aplicarFiltros = () => {
+      this.filtrosHistorial = {
+        proveedor_id: document.getElementById('filtro-compra-proveedor')?.value || '',
+        fecha_desde: document.getElementById('filtro-compra-desde')?.value || '',
+        fecha_hasta: document.getElementById('filtro-compra-hasta')?.value || '',
+      };
+      this.pagina = 1;
+      this.loadHistorial();
+    };
+
+    document.getElementById('filtro-compra-proveedor')?.addEventListener('change', aplicarFiltros);
+    document.getElementById('filtro-compra-desde')?.addEventListener('change', aplicarFiltros);
+    document.getElementById('filtro-compra-hasta')?.addEventListener('change', aplicarFiltros);
+
+    document.getElementById('btn-limpiar-filtros-compras')?.addEventListener('click', () => {
+      const fProv = document.getElementById('filtro-compra-proveedor');
+      const fDesde = document.getElementById('filtro-compra-desde');
+      const fHasta = document.getElementById('filtro-compra-hasta');
+      if (fProv) fProv.value = '';
+      if (fDesde) fDesde.value = '';
+      if (fHasta) fHasta.value = '';
+      aplicarFiltros();
+    });
+
+    // Delegación para ver detalle de compra
+    document.getElementById('compras-historial-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-detalle-id]');
+      if (!btn) return;
+      this.verDetalle(Number(btn.dataset.detalleId));
+    });
   },
 
   async loadData() {
@@ -148,6 +233,15 @@ window.Pages.compras = {
             .join('');
       }
 
+      const filtroProvSelect = document.getElementById('filtro-compra-proveedor');
+      if (filtroProvSelect) {
+        const prevFiltroProv = filtroProvSelect.value;
+        filtroProvSelect.innerHTML = '<option value="">Todos los proveedores</option>' +
+          this.proveedoresList
+            .map(p => `<option value="${p.id}" ${String(p.id) === prevFiltroProv ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`)
+            .join('');
+      }
+
       const prodSelect = document.getElementById('compra-producto');
       if (prodSelect) {
         const prevProd = prodSelect.value;
@@ -156,8 +250,120 @@ window.Pages.compras = {
             .map(p => `<option value="${p.id}" data-costo="${p.costo}" ${String(p.id) === prevProd ? 'selected' : ''}>${App.escapeHtml(p.nombre)}</option>`)
             .join('');
       }
+
+      await this.loadHistorial();
     } catch (e) {
       Toast.error('Error al cargar datos: ' + e.message);
+    }
+  },
+
+  async loadHistorial() {
+    const tbody = document.getElementById('compras-historial-tbody');
+    if (!tbody || !window.api?.compras?.listar) return;
+
+    try {
+      const params = {
+        pagina: this.pagina,
+        limite: this.limite,
+      };
+      if (this.filtrosHistorial.proveedor_id) params.proveedor_id = Number(this.filtrosHistorial.proveedor_id);
+      if (this.filtrosHistorial.fecha_desde) params.fecha_desde = this.filtrosHistorial.fecha_desde;
+      if (this.filtrosHistorial.fecha_hasta) params.fecha_hasta = this.filtrosHistorial.fecha_hasta;
+
+      const res = await window.api.compras.listar(params);
+      const compras = Array.isArray(res) ? res : (res.items || []);
+
+      const pagEl = document.getElementById('compras-pagination');
+      if (pagEl && !Array.isArray(res)) {
+        pagEl.innerHTML = App.paginationHTML(res);
+        App.bindPagination('compras-pagination', (accion) => {
+          this.pagina += accion === 'next' ? 1 : -1;
+          this.loadHistorial();
+        });
+      }
+
+      if (compras.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="table-empty"><p>No hay compras registradas</p></td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = compras.map((c) => {
+        const fecha = c.fecha || c.created_at;
+        const obs = c.observaciones ? App.escapeHtml(c.observaciones) : '<span class="text-muted">—</span>';
+        return `
+          <tr>
+            <td class="font-bold">#${c.id}</td>
+            <td style="white-space:nowrap;">${App.formatDateTime(fecha)}</td>
+            <td><span class="badge badge-neutral">${App.escapeHtml(c.terminal_id || 'CAJA-01')}</span></td>
+            <td class="font-bold">${App.escapeHtml(c.proveedor_nombre || 'Sin proveedor')}</td>
+            <td class="truncate" style="max-width:220px;" title="${App.escapeHtml(c.observaciones || '')}">${obs}</td>
+            <td class="text-right font-bold text-primary" style="white-space:nowrap;">${App.formatCurrency(c.total)}</td>
+            <td class="text-center">
+              <button type="button" class="btn btn-ghost btn-sm" data-detalle-id="${c.id}" title="Ver detalle de compra">
+                ${App.icons.eye}
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    } catch (error) {
+      tbody.innerHTML = '<tr><td colspan="7" class="table-empty"><p>Error al cargar historial</p></td></tr>';
+      Toast.error('Error al cargar historial de compras: ' + error.message);
+    }
+  },
+
+  async verDetalle(id) {
+    if (!window.api?.compras?.obtener) return;
+    try {
+      const compra = await window.api.compras.obtener(id);
+      const items = compra.items || [];
+      const fecha = compra.fecha || compra.created_at;
+
+      const rowsHtml = items.length > 0
+        ? items.map((it) => `
+            <tr>
+              <td>
+                <div class="font-bold">${App.escapeHtml(it.producto_nombre || `Producto #${it.producto_id}`)}</div>
+                ${it.codigo_barras ? `<div class="text-muted" style="font-size:11px;">Cód: ${App.escapeHtml(it.codigo_barras)}</div>` : ''}
+              </td>
+              <td class="text-right">${App.formatQty(it.cantidad)}</td>
+              <td class="text-right">${App.formatCurrency(it.costo_unitario)}</td>
+              <td class="text-right font-bold">${App.formatCurrency(it.subtotal)}</td>
+            </tr>
+          `).join('')
+        : '<tr><td colspan="4" class="table-empty"><p>Sin ítems detallados</p></td></tr>';
+
+      Modal.open({
+        title: `Detalle de Compra #${compra.id}`,
+        size: 'lg',
+        body: `
+          <div style="background:var(--bg); padding:14px 16px; border-radius:var(--radius-md); margin-bottom:16px; display:grid; grid-template-columns:1fr 1fr; gap:10px; font-size:13px;">
+            <div><span class="text-muted">Proveedor:</span> <strong>${App.escapeHtml(compra.proveedor_nombre || 'Sin proveedor')}</strong></div>
+            <div><span class="text-muted">Fecha:</span> <strong>${App.formatDateTime(fecha)}</strong></div>
+            <div><span class="text-muted">Terminal:</span> <strong>${App.escapeHtml(compra.terminal_id || 'CAJA-01')}</strong></div>
+            <div><span class="text-muted">Observaciones:</span> <strong>${App.escapeHtml(compra.observaciones || '—')}</strong></div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Producto</th>
+                <th class="text-right">Cantidad</th>
+                <th class="text-right">Costo Unit.</th>
+                <th class="text-right">Subtotal</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+            <tfoot>
+              <tr style="background:var(--primary-50);">
+                <td colspan="3" class="text-right font-bold" style="font-size:14px;">TOTAL COMPRA:</td>
+                <td class="text-right font-bold text-primary" style="font-size:17px;">${App.formatCurrency(compra.total)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        `,
+      });
+    } catch (error) {
+      Toast.error('Error al obtener detalle de compra: ' + error.message);
     }
   },
 
@@ -166,9 +372,9 @@ window.Pages.compras = {
     const cantInput = document.getElementById('compra-cantidad');
     const costoInput = document.getElementById('compra-costo');
 
-    const productoId = parseInt(prodSelect.value);
-    const cantidad = parseFloat(cantInput.value);
-    const costoUnitario = parseFloat(costoInput.value);
+    const productoId = parseInt(prodSelect.value, 10);
+    const cantidad = Math.round((parseFloat(String(cantInput.value).replace(',', '.')) || 0) * 1000) / 1000;
+    const costoUnitario = parseFloat(String(costoInput.value).replace(',', '.'));
 
     if (!productoId) { Toast.warning('Seleccioná un producto.'); return; }
     if (!cantidad || cantidad <= 0) { Toast.warning('La cantidad debe ser mayor a 0.'); return; }
@@ -177,10 +383,9 @@ window.Pages.compras = {
     const producto = this.productosList.find(p => p.id === productoId);
     if (!producto) return;
 
-    // Verificar si ya está en la lista
     const existing = this.items.find(i => i.producto_id === productoId);
     if (existing) {
-      existing.cantidad += cantidad;
+      existing.cantidad = Math.round((existing.cantidad + cantidad) * 1000) / 1000;
       existing.costo_unitario = costoUnitario;
     } else {
       this.items.push({
@@ -191,10 +396,10 @@ window.Pages.compras = {
       });
     }
 
-    // Reset inputs
     prodSelect.value = '';
     cantInput.value = '';
     costoInput.value = '';
+    prodSelect.focus();
 
     this.renderItems();
   },
@@ -227,7 +432,7 @@ window.Pages.compras = {
           <td class="text-right">${App.formatCurrency(item.costo_unitario)}</td>
           <td class="text-right font-bold">${App.formatCurrency(subtotal)}</td>
           <td class="text-right">
-            <button type="button" class="btn btn-ghost btn-sm" data-remove-index="${i}">
+            <button type="button" class="btn btn-ghost btn-sm" data-remove-index="${i}" title="Quitar">
               ${App.icons.x}
             </button>
           </td>
@@ -273,14 +478,12 @@ window.Pages.compras = {
 
           Toast.success(`¡Compra #${result.id} registrada! Total: ${App.formatCurrency(result.total)}`);
 
-          // Reset
           this.items = [];
           this.uuidOperacionActual = crypto.randomUUID();
           this.renderItems();
           document.getElementById('compra-proveedor').value = '';
           document.getElementById('compra-obs').value = '';
 
-          // Recargar productos (stock y costo actualizados)
           await this.loadData();
         } catch (error) {
           Toast.error('Error al registrar la compra: ' + error.message);

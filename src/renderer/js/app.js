@@ -4,6 +4,7 @@ const App = {
   _unsubCluster: null,
   _unsubDatos: null,
   _refreshTimer: null,
+  ADMIN_ONLY_PAGES: ['compras', 'proveedores', 'reportes', 'configuracion'],
 
   authView: null,
   appView: null,
@@ -31,11 +32,40 @@ const App = {
     }
   },
 
+  isAdmin() {
+    return this.user?.rol === 'admin';
+  },
+
+  applyRolePermissions() {
+    const admin = this.isAdmin();
+
+    document.querySelectorAll('.sidebar-nav-item[data-page]').forEach((item) => {
+      const page = item.dataset.page;
+      const restricted = !admin && this.ADMIN_ONLY_PAGES.includes(page);
+      item.classList.toggle('hidden', restricted);
+    });
+
+    // Ocultar encabezados de sección que queden sin ítems visibles
+    document.querySelectorAll('.sidebar-nav-section').forEach((section) => {
+      const items = Array.from(section.querySelectorAll('.sidebar-nav-item[data-page]'));
+      if (items.length === 0) return;
+      const hasVisible = items.some((el) => !el.classList.contains('hidden'));
+      section.classList.toggle('hidden', !hasVisible);
+    });
+  },
+
   updateClusterBadge(status) {
     const badge = document.getElementById('cluster-status-badge');
     if (!badge || !status) return;
-    const rolLabel = status.role === 'MASTER' ? 'SERVIDOR PRINCIPAL' : `CAJA (${status.masterTerminal})`;
-    badge.textContent = `🟢 ${status.terminalName} · ${rolLabel}`;
+    if (status.role === 'MASTER') {
+      badge.textContent = `🟢 ${status.terminalName} · SERVIDOR PRINCIPAL`;
+    } else if (status.role === 'SLAVE') {
+      badge.textContent = `🟢 ${status.terminalName} · CAJA (${status.masterTerminal})`;
+    } else if (status.role === 'ELECTION') {
+      badge.textContent = `🟡 ${status.terminalName} · SINCRONIZANDO RED...`;
+    } else {
+      badge.textContent = `⚪ ${status.terminalName} · INICIANDO...`;
+    }
   },
 
   async setupClusterListeners() {
@@ -47,14 +77,14 @@ const App = {
     try {
       const initialStatus = await window.api.cluster.estado();
       this.updateClusterBadge(initialStatus);
-    } catch {}
+    } catch { }
 
     this._unsubCluster = window.api.cluster.onCambioCluster((status) => {
       this.updateClusterBadge(status);
       Toast.info(`Red LAN actualizada: ${status.terminalName} (${status.role})`);
     });
 
-    this._unsubDatos = window.api.cluster.onDatosActualizados((entity) => {
+    this._unsubDatos = window.api.cluster.onDatosActualizados((_entity) => {
       clearTimeout(this._refreshTimer);
       this._refreshTimer = setTimeout(() => {
         const pageObj = this.currentPage ? window.Pages[this.currentPage] : null;
@@ -81,6 +111,9 @@ const App = {
   },
 
   logout() {
+    if (this.currentPage && window.Pages[this.currentPage]?.destroy) {
+      window.Pages[this.currentPage].destroy();
+    }
     this.user = null;
     this.currentPage = null;
     sessionStorage.removeItem('user');
@@ -114,15 +147,24 @@ const App = {
       avatar.textContent = (this.user.nombre_completo || this.user.username).charAt(0).toUpperCase();
     }
     if (roleEl && this.user) {
-      roleEl.textContent = this.user.rol === 'admin' ? 'Administrador' : 'Cajero';
+      roleEl.textContent = this.isAdmin() ? 'Administrador' : 'Cajero';
     }
 
+    this.applyRolePermissions();
     this.navigate('dashboard');
   },
 
   navigate(pageName) {
     if (!window.Pages[pageName]) {
       console.error(`Página "${pageName}" no encontrada.`);
+      return;
+    }
+
+    if (!this.isAdmin() && this.ADMIN_ONLY_PAGES.includes(pageName)) {
+      Toast.warning('Acceso restringido: solo administradores pueden ingresar a esta sección.');
+      if (this.currentPage !== 'dashboard') {
+        this.navigate('dashboard');
+      }
       return;
     }
 

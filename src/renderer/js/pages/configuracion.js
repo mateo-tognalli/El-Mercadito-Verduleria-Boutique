@@ -1,3 +1,8 @@
+// ============================================================
+// src/renderer/js/pages/configuracion.js
+// Configuración de Terminal LAN, Negocio/ARCA, Clave Maestra y Backup
+// ============================================================
+
 window.Pages = window.Pages || {};
 
 window.Pages.configuracion = {
@@ -14,7 +19,7 @@ window.Pages.configuracion = {
             </div>
             <div>
               <h1 class="page-title">Configuración</h1>
-              <p class="page-subtitle">Red Multi-Caja LAN, Facturación ARCA y Respaldos</p>
+              <p class="page-subtitle">Red Multi-Caja LAN, Facturación ARCA, Seguridad y Respaldos</p>
             </div>
           </div>
         </div>
@@ -36,7 +41,7 @@ window.Pages.configuracion = {
                     <input type="number" id="cfg-pto-vta" class="form-input" min="1" max="99999" placeholder="1">
                   </div>
                 </div>
-                <button class="btn btn-primary" id="btn-save-terminal">Guardar Datos de Terminal</button>
+                <button type="button" class="btn btn-primary" id="btn-save-terminal">Guardar Datos de Terminal</button>
               </div>
             </div>
           </div>
@@ -53,7 +58,7 @@ window.Pages.configuracion = {
                   </div>
                   <div class="form-group">
                     <label class="form-label">CUIT del Emisor (sin guiones)</label>
-                    <input type="text" id="cfg-cuit" class="form-input" placeholder="20123456789">
+                    <input type="text" id="cfg-cuit" class="form-input" maxlength="13" placeholder="20123456789">
                   </div>
                 </div>
                 <div class="form-row">
@@ -77,41 +82,26 @@ window.Pages.configuracion = {
                   <input type="password" id="cfg-arca-token" class="form-input" placeholder="Pegar access_token si tu entorno ARCA lo requiere">
                 </div>
                 <div class="d-flex gap-2 mb-2">
-                  <button class="btn btn-secondary" id="btn-cargar-crt">📄 Cargar Certificado (.crt)</button>
-                  <button class="btn btn-secondary" id="btn-cargar-key">🔑 Cargar Clave Privada (.key)</button>
+                  <button type="button" class="btn btn-secondary" id="btn-cargar-crt">📄 Cargar Certificado (.crt)</button>
+                  <button type="button" class="btn btn-secondary" id="btn-cargar-key">🔑 Cargar Clave Privada (.key)</button>
                 </div>
                 <p class="form-hint mb-2" id="cfg-cert-status"></p>
-                <button class="btn btn-primary" id="btn-save-negocio">Guardar Negocio y ARCA</button>
+                <button type="button" class="btn btn-primary" id="btn-save-negocio">Guardar Negocio y ARCA</button>
               </div>
             </div>
           </div>
 
-          <!-- Email SMTP -->
+          <!-- Seguridad y Recuperación -->
           <div class="config-section">
-            <h3 class="config-section-title">📧 Configuración de Email (SMTP)</h3>
+            <h3 class="config-section-title">🔐 Seguridad y Recuperación de Acceso</h3>
             <div class="card">
               <div class="card-body">
-                <div class="form-row">
-                  <div class="form-group">
-                    <label class="form-label">Servidor SMTP</label>
-                    <input type="text" id="cfg-smtp-host" class="form-input" placeholder="smtp.gmail.com">
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">Puerto</label>
-                    <input type="number" id="cfg-smtp-port" class="form-input" placeholder="587">
-                  </div>
+                <div class="form-group">
+                  <label class="form-label">Clave Maestra de Recuperación (permite restablecer la cuenta Administrador sin internet)</label>
+                  <input type="password" id="cfg-clave-maestra" class="form-input" placeholder="Mínimo 6 caracteres (ej: CLAVE-LOCAL-2026)">
                 </div>
-                <div class="form-row">
-                  <div class="form-group">
-                    <label class="form-label">Email</label>
-                    <input type="email" id="cfg-smtp-user" class="form-input" placeholder="tu@gmail.com">
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">Contraseña / App Password</label>
-                    <input type="password" id="cfg-smtp-pass" class="form-input" placeholder="••••••••">
-                  </div>
-                </div>
-                <button class="btn btn-primary" id="btn-save-smtp">Guardar Email</button>
+                <p class="form-hint mb-2" id="cfg-clave-maestra-status"></p>
+                <button type="button" class="btn btn-primary" id="btn-save-seguridad">Guardar Clave Maestra</button>
               </div>
             </div>
           </div>
@@ -126,10 +116,10 @@ window.Pages.configuracion = {
                   <div class="d-flex gap-1">
                     <input type="text" id="cfg-ruta-backup" class="form-input"
                            placeholder="Ej: G:\\Mi unidad\\Backups El Mercadito">
-                    <button class="btn btn-secondary" id="btn-elegir-carpeta">Explorar</button>
+                    <button type="button" class="btn btn-secondary" id="btn-elegir-carpeta">Explorar</button>
                   </div>
                 </div>
-                <button class="btn btn-secondary mb-2" id="btn-save-ruta">Guardar Ruta</button>
+                <button type="button" class="btn btn-secondary mb-2" id="btn-save-ruta">Guardar Ruta</button>
               </div>
             </div>
 
@@ -139,7 +129,7 @@ window.Pages.configuracion = {
                 <h3>Hacer Backup</h3>
                 <p>Genera un volcado completo de la base de datos y lo guarda en la carpeta configurada.</p>
               </div>
-              <button class="btn btn-primary btn-lg" id="btn-hacer-backup">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-hacer-backup">
                 ${App.icons.download} Backup
               </button>
             </div>
@@ -181,10 +171,12 @@ window.Pages.configuracion = {
       document.getElementById('cfg-cert-status').textContent =
         `Certificado (.crt): ${tieneCrt ? '✅ Cargado' : '❌ Pendiente'} | Clave Privada (.key): ${tieneKey ? '✅ Cargada' : '❌ Pendiente'}`;
 
-      document.getElementById('cfg-smtp-host').value = config.email_smtp_host || '';
-      document.getElementById('cfg-smtp-port').value = config.email_smtp_port || '';
-      document.getElementById('cfg-smtp-user').value = config.email_smtp_user || '';
-      document.getElementById('cfg-smtp-pass').value = config.email_smtp_pass || '';
+      const tieneClaveMaestra = Boolean((config.clave_maestra_recuperacion || '').trim());
+      document.getElementById('cfg-clave-maestra').value = config.clave_maestra_recuperacion || '';
+      document.getElementById('cfg-clave-maestra-status').textContent = tieneClaveMaestra
+        ? 'Estado: ✅ Clave maestra configurada.'
+        : 'Estado: ⚠️ Aún no configuraste una clave maestra para este comercio.';
+
       document.getElementById('cfg-ruta-backup').value = config.ruta_backup || '';
     } catch (e) {
       Toast.error('Error al cargar configuración: ' + e.message);
@@ -237,11 +229,23 @@ window.Pages.configuracion = {
 
     document.getElementById('btn-save-negocio').addEventListener('click', async () => {
       try {
+        const cuitLimpio = document.getElementById('cfg-cuit').value.replace(/\D/g, '');
+        const entorno = document.getElementById('cfg-arca-entorno').value;
+
+        if (cuitLimpio && cuitLimpio.length !== 11) {
+          Toast.warning('El CUIT del emisor debe tener exactamente 11 dígitos.');
+          return;
+        }
+        if (entorno === 'produccion' && cuitLimpio.length !== 11) {
+          Toast.warning('Para usar ARCA en Producción debés ingresar un CUIT válido de 11 dígitos.');
+          return;
+        }
+
         await window.api.config.guardar({
           nombre_negocio: document.getElementById('cfg-nombre').value.trim(),
-          negocio_cuit: document.getElementById('cfg-cuit').value.trim(),
+          negocio_cuit: cuitLimpio,
           arca_condicion_iva: document.getElementById('cfg-condicion-iva').value,
-          arca_entorno: document.getElementById('cfg-arca-entorno').value,
+          arca_entorno: entorno,
           arca_access_token: document.getElementById('cfg-arca-token').value.trim(),
         });
         Toast.success('Datos del negocio y ARCA guardados.');
@@ -251,30 +255,43 @@ window.Pages.configuracion = {
       }
     });
 
-    document.getElementById('btn-save-smtp').addEventListener('click', async () => {
+    const guardarClaveMaestra = async () => {
       try {
-        await window.api.config.guardar({
-          email_smtp_host: document.getElementById('cfg-smtp-host').value,
-          email_smtp_port: document.getElementById('cfg-smtp-port').value,
-          email_smtp_user: document.getElementById('cfg-smtp-user').value,
-          email_smtp_pass: document.getElementById('cfg-smtp-pass').value,
-        });
-        Toast.success('Configuración de email guardada.');
+        const clave = document.getElementById('cfg-clave-maestra').value.trim();
+        if (clave.length < 6) {
+          Toast.warning('La clave maestra debe tener al menos 6 caracteres.');
+          return;
+        }
+        await window.api.config.actualizar('clave_maestra_recuperacion', clave);
+        Toast.success('Clave maestra de recuperación guardada.');
+        await this.loadData();
+      } catch (e) {
+        Toast.error(e.message);
+      }
+    };
+
+    document.getElementById('btn-save-seguridad').addEventListener('click', guardarClaveMaestra);
+    document.getElementById('cfg-clave-maestra').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        guardarClaveMaestra();
+      }
+    });
+
+    document.getElementById('btn-elegir-carpeta').addEventListener('click', async () => {
+      try {
+        const res = await window.api.config.seleccionarCarpeta();
+        if (res.ok) {
+          document.getElementById('cfg-ruta-backup').value = res.folderPath;
+        }
       } catch (e) {
         Toast.error(e.message);
       }
     });
 
-    document.getElementById('btn-elegir-carpeta').addEventListener('click', async () => {
-      const res = await window.api.config.seleccionarCarpeta();
-      if (res.ok) {
-        document.getElementById('cfg-ruta-backup').value = res.folderPath;
-      }
-    });
-
     document.getElementById('btn-save-ruta').addEventListener('click', async () => {
       try {
-        await window.api.config.actualizar('ruta_backup', document.getElementById('cfg-ruta-backup').value);
+        await window.api.config.actualizar('ruta_backup', document.getElementById('cfg-ruta-backup').value.trim());
         Toast.success('Ruta de backup guardada.');
       } catch (e) {
         Toast.error(e.message);

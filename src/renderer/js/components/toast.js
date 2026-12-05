@@ -14,6 +14,13 @@ const Toast = {
     return this.container;
   },
 
+  _cleanMessage(message) {
+    return String(message ?? '')
+      .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+      .replace(/^Error:\s*/i, '')
+      .trim();
+  },
+
   show(message, type = 'success', duration = 4000) {
     const container = this.getContainer();
     if (!container) return;
@@ -29,17 +36,19 @@ const Toast = {
     toast.className = `toast toast-${type}`;
     toast.innerHTML = `
       <span class="toast-icon">${icons[type] || icons.info}</span>
-      <span class="toast-message">${message}</span>
-      <button class="toast-close" onclick="Toast.remove(this.parentElement)">
+      <span class="toast-message"></span>
+      <button class="toast-close" type="button">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
         </svg>
       </button>
     `;
 
+    toast.querySelector('.toast-message').textContent = this._cleanMessage(message);
+    toast.querySelector('.toast-close').addEventListener('click', () => this.remove(toast));
+
     container.appendChild(toast);
 
-    // Auto-remove
     if (duration > 0) {
       setTimeout(() => this.remove(toast), duration);
     }

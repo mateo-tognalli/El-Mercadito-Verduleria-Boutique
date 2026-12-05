@@ -49,6 +49,7 @@ function registerBackupHandlers() {
         `--host=${connCfg.host}`,
         `--port=${connCfg.port}`,
         `--user=${connCfg.user}`,
+        '--default-character-set=utf8mb4',
         `--result-file=${rutaCompleta}`,
         '--single-transaction',
         '--no-tablespaces',
@@ -80,6 +81,11 @@ function registerBackupHandlers() {
     }
 
     const stats = fs.statSync(rutaCompleta);
+    if (stats.size === 0) {
+      fs.unlinkSync(rutaCompleta);
+      throw new Error('El archivo de backup resultó vacío (0 bytes).');
+    }
+
     const tamanoMB = (stats.size / (1024 * 1024)).toFixed(2);
 
     return {

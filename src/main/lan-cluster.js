@@ -28,9 +28,21 @@ const REPLICATED_TABLES = [
   { name: 'facturas_arca', pk: 'id' }
 ];
 
-function formatLocalMysqlTimestamp(dateObj) {
+function subtractSecondsFromMysqlTimestamp(tsString, seconds = 5) {
+  if (!tsString || typeof tsString !== 'string') return '1970-01-01 00:00:00';
+  const match = tsString.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!match) return '1970-01-01 00:00:00';
+  const utcMs = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6])
+  );
+  const shifted = new Date(Math.max(0, utcMs - seconds * 1000));
   const pad = (n) => String(n).padStart(2, '0');
-  return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())} ${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}:${pad(dateObj.getSeconds())}`;
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
 }
 
 class LanClusterManager extends EventEmitter {
@@ -51,10 +63,17 @@ class LanClusterManager extends EventEmitter {
     this.watchdogTimer = null;
     this.syncTimer = null;
     this.isSyncing = false;
+    this._pendingSync = false;
     this._dataVersionDirty = true;
     this._lastVersionCheck = 0;
     this.electionCandidates = new Map();
     this.syncWatermarks = {};
+    this.syncMaxIds = {};
+  }
+
+  resetSyncState() {
+    this.syncWatermarks = {};
+    this.syncMaxIds = {};
   }
 
   loadOrCreateIdentity() {
@@ -62,7 +81,7 @@ class LanClusterManager extends EventEmitter {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
         if (parsed.nodeId && parsed.terminalName) return parsed;
-      } catch {}
+      } catch { }
     }
     const shortId = crypto.randomBytes(2).toString('hex').toUpperCase();
     const identity = {
@@ -118,9 +137,15 @@ class LanClusterManager extends EventEmitter {
   }
 
   getPrimaryLocalIp() {
-    const ips = this.getLocalLanIPs();
-    const physical = ips.find((i) => !i.isVirtual);
-    if (physical) return physical.address;
+    const ips = this.getLocalLanIPs().filter((i) => !i.address.startsWith('169.254.'));
+    const privateLanPattern = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/;
+
+    const physicalPrivate = ips.find((i) => !i.isVirtual && privateLanPattern.test(i.address));
+    if (physicalPrivate) return physicalPrivate.address;
+
+    const physicalAny = ips.find((i) => !i.isVirtual);
+    if (physicalAny) return physicalAny.address;
+
     return ips.length > 0 ? ips[0].address : '127.0.0.1';
   }
 
@@ -141,7 +166,7 @@ class LanClusterManager extends EventEmitter {
     }
 
     for (const targetIp of targets) {
-      this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => {});
+      this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => { });
     }
   }
 
@@ -155,7 +180,7 @@ class LanClusterManager extends EventEmitter {
         ...payload
       })
     );
-    this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => {});
+    this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => { });
   }
 
   async start(bootstrapSchemaCallback) {
@@ -290,7 +315,7 @@ class LanClusterManager extends EventEmitter {
             console.warn(
               `[LAN-CLUSTER] Split-brain resuelto: cediendo rol MASTER a ${incoming.terminalName} (${incoming.ip})`
             );
-            this.syncWatermarks = {};
+            this.resetSyncState();
             this.becomeSlave(incoming);
           }
           return;
@@ -298,7 +323,7 @@ class LanClusterManager extends EventEmitter {
 
         if (this.role === 'ELECTION') {
           if (incoming.epoch > this.epoch || incoming.dataVersion >= this.dataVersion) {
-            this.syncWatermarks = {};
+            this.resetSyncState();
             this.becomeSlave(incoming);
           }
           return;
@@ -311,8 +336,9 @@ class LanClusterManager extends EventEmitter {
           this.lastMasterHeartbeat = Date.now();
 
           if (masterChanged && this.role === 'SLAVE') {
-            this.syncWatermarks = {};
+            this.resetSyncState();
             this.emit('master-changed', this.getConnectionConfig());
+            this.syncFromMaster().catch(() => { });
           }
         }
         break;
@@ -334,7 +360,7 @@ class LanClusterManager extends EventEmitter {
       case 'DATA_MUTATED': {
         this._dataVersionDirty = true;
         if (this.role === 'SLAVE') {
-          this.syncFromMaster().catch(() => {});
+          this.syncFromMaster().catch(() => { });
         }
         this.emit('remote-data-changed', msg.entity || 'all');
         break;
@@ -391,6 +417,7 @@ class LanClusterManager extends EventEmitter {
     this.masterInfo = masterData;
     this.epoch = masterData.epoch;
     this.lastMasterHeartbeat = Date.now();
+    this.resetSyncState();
 
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -406,7 +433,7 @@ class LanClusterManager extends EventEmitter {
 
     if (this.syncTimer) clearInterval(this.syncTimer);
     this.syncTimer = setInterval(() => {
-      this.syncFromMaster().catch(() => {});
+      this.syncFromMaster().catch(() => { });
     }, SYNC_INTERVAL_MS);
   }
 
@@ -497,6 +524,7 @@ class LanClusterManager extends EventEmitter {
             COALESCE((SELECT MAX(updated_at) FROM productos), '1970-01-01'),
             COALESCE((SELECT MAX(updated_at) FROM clientes), '1970-01-01'),
             COALESCE((SELECT MAX(updated_at) FROM proveedores), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM usuarios), '1970-01-01'),
             COALESCE((SELECT MAX(updated_at) FROM configuracion), '1970-01-01')
           )), 0) AS version
       `);
@@ -511,8 +539,14 @@ class LanClusterManager extends EventEmitter {
   }
 
   async syncFromMaster() {
-    if (this.role !== 'SLAVE' || !this.masterInfo || this.isSyncing) return;
+    if (this.role !== 'SLAVE' || !this.masterInfo) return;
+    if (this.isSyncing) {
+      this._pendingSync = true;
+      return;
+    }
+
     this.isSyncing = true;
+    this._pendingSync = false;
 
     let remoteConn;
     let localConn;
@@ -523,7 +557,8 @@ class LanClusterManager extends EventEmitter {
         user: mysqlEmbedded.lanUser,
         password: mysqlEmbedded.lanPassword,
         database: mysqlEmbedded.dbName,
-        connectTimeout: 2500
+        connectTimeout: 2500,
+        dateStrings: true
       });
 
       localConn = await mysql.createConnection({
@@ -531,7 +566,8 @@ class LanClusterManager extends EventEmitter {
         port: mysqlEmbedded.port,
         user: mysqlEmbedded.rootUser,
         password: mysqlEmbedded.rootPassword,
-        database: mysqlEmbedded.dbName
+        database: mysqlEmbedded.dbName,
+        dateStrings: true
       });
 
       await localConn.query('SET FOREIGN_KEY_CHECKS = 0');
@@ -540,10 +576,17 @@ class LanClusterManager extends EventEmitter {
       const CHUNK_SIZE = 100;
       for (const table of REPLICATED_TABLES) {
         const lastSync = this.syncWatermarks[table.name] || '1970-01-01 00:00:00';
-        const [rows] = await remoteConn.query(
-          `SELECT * FROM \`${table.name}\` WHERE updated_at >= ? ORDER BY updated_at ASC`,
-          [lastSync]
-        );
+        const lastMaxId = this.syncMaxIds[table.name] || 0;
+
+        const [rows] = table.pk === 'id'
+          ? await remoteConn.query(
+            `SELECT * FROM \`${table.name}\` WHERE updated_at >= ? OR id > ? ORDER BY updated_at ASC, id ASC`,
+            [lastSync, lastMaxId]
+          )
+          : await remoteConn.query(
+            `SELECT * FROM \`${table.name}\` WHERE updated_at >= ? ORDER BY updated_at ASC`,
+            [lastSync]
+          );
 
         if (rows.length > 0) {
           const columns = Object.keys(rows[0]);
@@ -567,10 +610,22 @@ class LanClusterManager extends EventEmitter {
             await localConn.query(sql, values);
           }
 
-          const maxUpdated = rows[rows.length - 1].updated_at;
-          if (maxUpdated) {
-            const safeOverlap = new Date(new Date(maxUpdated).getTime() - 2000);
-            this.syncWatermarks[table.name] = formatLocalMysqlTimestamp(safeOverlap);
+          let maxUpdatedStr = null;
+          let maxIdSeen = lastMaxId;
+          for (const row of rows) {
+            if (row.updated_at && (!maxUpdatedStr || String(row.updated_at) > maxUpdatedStr)) {
+              maxUpdatedStr = String(row.updated_at);
+            }
+            if (table.pk === 'id' && Number(row.id) > maxIdSeen) {
+              maxIdSeen = Number(row.id);
+            }
+          }
+
+          if (maxUpdatedStr) {
+            this.syncWatermarks[table.name] = subtractSecondsFromMysqlTimestamp(maxUpdatedStr, 5);
+          }
+          if (table.pk === 'id') {
+            this.syncMaxIds[table.name] = maxIdSeen;
           }
         }
       }
@@ -579,12 +634,20 @@ class LanClusterManager extends EventEmitter {
       await localConn.query('SET FOREIGN_KEY_CHECKS = 1');
       this.dataVersion = await this.computeLocalDataVersion(true);
     } catch (err) {
-      if (localConn) await localConn.rollback().catch(() => {});
+      if (localConn) {
+        await localConn.rollback().catch(() => { });
+        await localConn.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => { });
+      }
       throw err;
     } finally {
-      if (remoteConn) await remoteConn.end().catch(() => {});
-      if (localConn) await localConn.end().catch(() => {});
+      if (remoteConn) await remoteConn.end().catch(() => { });
+      if (localConn) await localConn.end().catch(() => { });
       this.isSyncing = false;
+
+      if (this._pendingSync && this.role === 'SLAVE') {
+        this._pendingSync = false;
+        this.syncFromMaster().catch(() => { });
+      }
     }
   }
 
@@ -592,7 +655,7 @@ class LanClusterManager extends EventEmitter {
     this._dataVersionDirty = true;
     this.broadcastPacket({ type: 'DATA_MUTATED', entity });
     if (this.role === 'SLAVE') {
-      this.syncFromMaster().catch(() => {});
+      this.syncFromMaster().catch(() => { });
     }
   }
 
@@ -635,7 +698,8 @@ class LanClusterManager extends EventEmitter {
     if (this.socket) {
       try {
         this.socket.close();
-      } catch {}
+      } catch { }
+      this.socket = null;
     }
   }
 }

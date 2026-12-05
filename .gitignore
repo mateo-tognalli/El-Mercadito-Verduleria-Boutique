@@ -3,6 +3,7 @@ node_modules/
 
 # Environment variables (contiene credenciales)
 .env
+.env.*
 
 # Build output
 dist/
@@ -24,4 +25,5 @@ npm-debug.log*
 # Backups locales (se guardan en Google Drive)
 backups/
 
-vendor/
+# Binarios pesados de MySQL embebido (solo raíz)
+/vendor/

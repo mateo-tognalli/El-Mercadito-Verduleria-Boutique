@@ -7,14 +7,48 @@
 
 const { ipcMain, BrowserWindow, dialog, shell } = require('electron');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
 
 /**
- * Crea una ventana oculta, carga el HTML dado y espera a que termine de cargar.
+ * Escribe el HTML en un archivo temporal y lo carga en una ventana oculta.
+ * Evita el límite de longitud de URLs data:text/html de Chromium en comprobantes largos o con logos.
  */
-function crearVentanaHTML(html) {
-  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
-  const dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
-  return win.loadURL(dataUrl).then(() => win);
+async function crearVentanaHTML(html) {
+  const tempFile = path.join(os.tmpdir(), `mercadito_print_${crypto.randomUUID()}.html`);
+  fs.writeFileSync(tempFile, String(html || ''), 'utf8');
+
+  const win = new BrowserWindow({
+    show: false,
+    backgroundColor: '#ffffff',
+    webPreferences: { sandbox: true },
+  });
+
+  try {
+    await win.loadFile(tempFile);
+    return { win, tempFile };
+  } catch (err) {
+    if (!win.isDestroyed()) win.destroy();
+    try {
+      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+    } catch { }
+    throw err;
+  }
+}
+
+function limpiarRecursosImpresion(win, tempFile, parentWindow) {
+  if (win && !win.isDestroyed()) {
+    win.close();
+  }
+  if (tempFile) {
+    try {
+      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+    } catch { }
+  }
+  if (parentWindow && !parentWindow.isDestroyed()) {
+    parentWindow.focus();
+  }
 }
 
 function registerImpresionHandlers() {
@@ -22,8 +56,12 @@ function registerImpresionHandlers() {
   ipcMain.handle('impresion:generar-pdf', async (event, { html, filename }) => {
     const parentWindow = BrowserWindow.fromWebContents(event.sender);
     let pdfWindow = null;
+    let tempFile = null;
+
     try {
-      pdfWindow = await crearVentanaHTML(html);
+      const created = await crearVentanaHTML(html);
+      pdfWindow = created.win;
+      tempFile = created.tempFile;
 
       const pdfBuffer = await pdfWindow.webContents.printToPDF({
         printBackground: true,
@@ -41,15 +79,14 @@ function registerImpresionHandlers() {
       }
 
       fs.writeFileSync(filePath, pdfBuffer);
-      shell.openPath(filePath);
+      shell.openPath(filePath).catch(() => { });
 
       return { success: true, filePath };
     } catch (error) {
       console.error('[impresion:generar-pdf]', error.message);
       throw new Error(error.message);
     } finally {
-      if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close();
-      if (parentWindow && !parentWindow.isDestroyed()) parentWindow.focus();
+      limpiarRecursosImpresion(pdfWindow, tempFile, parentWindow);
     }
   });
 
@@ -57,8 +94,12 @@ function registerImpresionHandlers() {
   ipcMain.handle('impresion:imprimir', async (event, { html }) => {
     const parentWindow = BrowserWindow.fromWebContents(event.sender);
     let printWindow = null;
+    let tempFile = null;
+
     try {
-      printWindow = await crearVentanaHTML(html);
+      const created = await crearVentanaHTML(html);
+      printWindow = created.win;
+      tempFile = created.tempFile;
 
       const resultado = await new Promise((resolve) => {
         printWindow.webContents.print({ silent: false, printBackground: true }, (success, errorType) => {
@@ -71,8 +112,7 @@ function registerImpresionHandlers() {
       console.error('[impresion:imprimir]', error.message);
       throw new Error(error.message);
     } finally {
-      if (printWindow && !printWindow.isDestroyed()) printWindow.close();
-      if (parentWindow && !parentWindow.isDestroyed()) parentWindow.focus();
+      limpiarRecursosImpresion(printWindow, tempFile, parentWindow);
     }
   });
 }

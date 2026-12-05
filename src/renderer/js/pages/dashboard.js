@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/dashboard.js
-// Dashboard con métricas, top productos y stock crítico
+// Dashboard con métricas, alertas de seguridad, top productos y stock crítico
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -23,6 +23,9 @@ window.Pages.dashboard = {
             </div>
           </div>
         </div>
+
+        <!-- Alerta de Clave Maestra no configurada -->
+        <div id="dashboard-security-alert" class="hidden" style="margin-bottom: 16px;"></div>
 
         <!-- Métricas del día -->
         <div class="metrics-grid" id="metrics-grid">
@@ -87,15 +90,51 @@ window.Pages.dashboard = {
     `;
   },
 
+  renderSecurityAlert() {
+    const alertBox = document.getElementById('dashboard-security-alert');
+    if (!alertBox) return;
+
+    alertBox.classList.remove('hidden');
+    alertBox.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;
+                  padding:12px 16px; border-radius:10px; background:#fffbeb; border:1px solid #f59e0b; color:#92400e;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <span style="font-size:20px; line-height:1;">⚠️</span>
+          <div style="font-size:13.5px; line-height:1.4;">
+            <strong>Clave Maestra de Recuperación sin configurar:</strong>
+            Definí una clave de respaldo para poder restablecer el acceso de Administrador si olvidás tu contraseña.
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-ir-config-clave" style="white-space:nowrap;">
+          Configurar ahora
+        </button>
+      </div>
+    `;
+
+    document.getElementById('btn-ir-config-clave')?.addEventListener('click', () => {
+      if (typeof App.navigate === 'function') {
+        App.navigate('configuracion');
+      } else {
+        document.querySelector('[data-page="configuracion"]')?.click();
+      }
+    });
+  },
+
   async init() {
     try {
-      // Cargar todo en paralelo
-      const [ingresosDia, ingresosMes, topProductos, stockCritico] = await Promise.all([
+      const [ingresosDia, ingresosMes, topProductos, stockCritico, claveMaestra] = await Promise.all([
         window.api.reportes.ingresosDia(),
         window.api.reportes.ingresosMes(),
         window.api.reportes.topProductos(),
         window.api.reportes.stockCritico(),
+        window.api.config.obtener('clave_maestra_recuperacion').catch(() => ''),
       ]);
+
+      // Verificar si el administrador aún no configuró la Clave Maestra
+      const esAdmin = !App.user?.rol || /admin/i.test(App.user.rol);
+      if (esAdmin && !String(claveMaestra || '').trim()) {
+        this.renderSecurityAlert();
+      }
 
       // Métricas del día
       document.getElementById('metric-efectivo-dia').textContent =
@@ -164,7 +203,6 @@ window.Pages.dashboard = {
           `;
         }).join('');
       }
-
     } catch (error) {
       Toast.error('Error al cargar el dashboard: ' + error.message);
     }

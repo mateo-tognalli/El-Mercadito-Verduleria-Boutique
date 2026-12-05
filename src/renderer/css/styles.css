@@ -3,9 +3,6 @@
    Paleta: Verde bosque (#1A6B3C) + Gris frío suave (#EEF2F6)
    ============================================================ */
 
-/* ── GOOGLE FONTS ────────────────────────────────────────── */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
-
 /* ── DESIGN TOKENS ───────────────────────────────────────── */
 :root {
   /* Colores primarios */
@@ -87,7 +84,7 @@ html {
 }
 
 body {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif;
   background-color: var(--bg);
   color: var(--text);
   line-height: 1.5;
@@ -778,6 +775,11 @@ tbody td {
   color: var(--primary);
 }
 
+.badge-neutral {
+  background: var(--bg-alt);
+  color: var(--text-secondary);
+}
+
 /* ── MODAL ────────────────────────────────────────────────── */
 .modal-overlay {
   position: fixed;
@@ -1451,7 +1453,6 @@ tbody td {
   box-shadow: 0 0 0 3px rgba(26, 107, 60, 0.14);
 }
 
-/* Ocultar las flechas del input number */
 .pos-totales-input::-webkit-inner-spin-button,
 .pos-totales-input::-webkit-outer-spin-button {
   -webkit-appearance: none;
@@ -1884,7 +1885,7 @@ tbody td {
 }
 
 .font-mono {
-  font-family: 'SF Mono', 'Cascadia Code', monospace;
+  font-family: 'Cascadia Code', 'Consolas', 'SF Mono', monospace;
 }
 
 .font-bold {
