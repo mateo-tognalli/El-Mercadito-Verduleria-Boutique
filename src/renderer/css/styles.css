@@ -1,6 +1,6 @@
 /* ============================================================
    EL MERCADITO — Design System & Styles
-   Paleta: Verde bosque (#1A6B3C) + Crema (#F5F2EC)
+   Paleta: Verde bosque (#1A6B3C) + Gris frío suave (#EEF2F6)
    ============================================================ */
 
 /* ── GOOGLE FONTS ────────────────────────────────────────── */
@@ -18,20 +18,20 @@
   --primary-200: #A5D6A7;
 
   /* Fondos */
-  --bg: #F5F2EC;
-  --bg-alt: #EDE9E1;
+  --bg: #eef2f6;
+  --bg-alt: #e2e8f0;
   --surface: #FFFFFF;
-  --surface-hover: #FAFAF7;
+  --surface-hover: #f8fafc;
 
   /* Texto */
   --text: #1A2E1C;
-  --text-secondary: #6B7D6D;
-  --text-muted: #9CA89E;
+  --text-secondary: #5a6d5e;
+  --text-muted: #8c9ba5;
   --text-inverse: #FFFFFF;
 
   /* Bordes */
-  --border: #D4DDD6;
-  --border-light: #E8EDE9;
+  --border: #94a3b8;
+  --border-light: #cbd5e1;
   --border-focus: #1A6B3C;
 
   /* Estados */
@@ -45,10 +45,10 @@
   --info-light: #E3F6FA;
 
   /* Sombras */
-  --shadow-sm: 0 1px 3px rgba(26, 46, 28, 0.06);
-  --shadow-md: 0 4px 12px rgba(26, 46, 28, 0.08);
-  --shadow-lg: 0 8px 30px rgba(26, 46, 28, 0.12);
-  --shadow-xl: 0 16px 48px rgba(26, 46, 28, 0.16);
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.07);
+  --shadow-md: 0 6px 16px rgba(15, 23, 42, 0.10);
+  --shadow-lg: 0 10px 30px rgba(15, 23, 42, 0.14);
+  --shadow-xl: 0 18px 48px rgba(15, 23, 42, 0.18);
 
   /* Layout */
   --sidebar-width: 260px;
@@ -360,17 +360,21 @@ img {
 .page-header-icon {
   width: 44px;
   height: 44px;
-  background: var(--primary-50);
+  background: var(--primary-100);
+  border: 1.5px solid #5FA375;
   border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--primary);
+  color: var(--primary-darker);
+  box-shadow: 0 2px 6px rgba(14, 77, 42, 0.14);
+  flex-shrink: 0;
 }
 
 .page-header-icon svg {
   width: 22px;
   height: 22px;
+  stroke-width: 2.2;
 }
 
 .page-title {
@@ -446,7 +450,7 @@ img {
 
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-hover);
-  border-color: var(--text-muted);
+  border-color: var(--text-secondary);
 }
 
 .btn-danger {
@@ -531,7 +535,7 @@ img {
 .form-select:focus,
 .form-textarea:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(26, 107, 60, 0.12);
+  box-shadow: 0 0 0 3px rgba(26, 107, 60, 0.14);
 }
 
 .form-input::placeholder {
@@ -551,7 +555,7 @@ img {
 
 .form-select {
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236B7D6D' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235a6d5e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 12px center;
   padding-right: 36px;
@@ -612,11 +616,12 @@ img {
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--border-light);
   overflow: hidden;
-  transition: box-shadow var(--transition-base);
+  transition: box-shadow var(--transition-base), border-color var(--transition-base);
 }
 
 .card:hover {
   box-shadow: var(--shadow-md);
+  border-color: var(--border);
 }
 
 .card-body {
@@ -691,7 +696,7 @@ thead th {
   letter-spacing: 0.8px;
   color: var(--text-secondary);
   text-align: left;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1.5px solid var(--border);
   white-space: nowrap;
 }
 
@@ -777,7 +782,7 @@ tbody td {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(26, 46, 28, 0.45);
+  background: rgba(15, 23, 42, 0.45);
   backdrop-filter: blur(4px);
   z-index: var(--z-modal-overlay);
   display: flex;
@@ -796,6 +801,7 @@ tbody td {
 
 .modal {
   background: var(--surface);
+  border: 1px solid var(--border-light);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);
   width: 100%;
@@ -881,6 +887,7 @@ tbody td {
   gap: 12px;
   padding: 14px 20px;
   background: var(--surface);
+  border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
   border-left: 4px solid var(--primary);
@@ -1064,6 +1071,7 @@ tbody td {
 
 .metric-card:hover {
   box-shadow: var(--shadow-md);
+  border-color: var(--border);
   transform: translateY(-2px);
 }
 
@@ -1159,6 +1167,7 @@ tbody td {
   background: var(--surface);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-sm);
 }
 
 .pos-product-item {
@@ -1329,7 +1338,7 @@ tbody td {
 }
 
 .pos-cart-footer {
-  border-top: 2px solid var(--border);
+  border-top: 2px solid var(--border-light);
   padding: 16px 20px;
 }
 
@@ -1362,7 +1371,7 @@ tbody td {
 
 .pos-payment-btn {
   padding: 10px;
-  border: 2px solid var(--border);
+  border: 2px solid var(--border-light);
   border-radius: var(--radius-sm);
   background: var(--surface);
   cursor: pointer;
@@ -1381,7 +1390,7 @@ tbody td {
 }
 
 .pos-payment-btn:hover:not(.selected) {
-  border-color: var(--text-muted);
+  border-color: var(--border);
 }
 
 /* ── POS TOTALES SECTION ─────────────────────────────────── */
@@ -1439,7 +1448,7 @@ tbody td {
 
 .pos-totales-input:focus {
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px rgba(26, 107, 60, 0.12);
+  box-shadow: 0 0 0 3px rgba(26, 107, 60, 0.14);
 }
 
 /* Ocultar las flechas del input number */
@@ -1521,6 +1530,7 @@ tbody td {
   margin-bottom: 8px;
   padding: 10px 16px;
   background: var(--bg);
+  border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
 }
 
@@ -1540,7 +1550,7 @@ tbody td {
   padding: 24px;
   max-width: 460px;
   margin: 0 auto;
-  border: 1px solid #e0e0e0;
+  border: 1px solid var(--border-light);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 
@@ -1808,7 +1818,7 @@ tbody td {
 
 .backup-card {
   background: var(--primary-50);
-  border: 1px solid var(--primary-100);
+  border: 1px solid var(--primary-200);
   border-radius: var(--radius-lg);
   padding: 24px;
   display: flex;
