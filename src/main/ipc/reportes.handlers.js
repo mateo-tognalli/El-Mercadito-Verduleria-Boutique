@@ -30,6 +30,15 @@ function buildVentasWhere({ fechaDesde, fechaHasta, terminalId, metodoPago }) {
   return { whereSql: conditions.join(' AND '), params };
 }
 
+function isRangoAnual(fechaDesde, fechaHasta) {
+  if (!fechaDesde || !fechaHasta) return false;
+  const d1 = new Date(`${fechaDesde}T00:00:00`);
+  const d2 = new Date(`${fechaHasta}T00:00:00`);
+  if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) return false;
+  const diffDias = Math.abs(d2 - d1) / (1000 * 60 * 60 * 24);
+  return diffDias > 62;
+}
+
 function registerReportesHandlers() {
   // ── Handlers usados por el Dashboard ──────────────────────────
   ipcMain.handle('reportes:ingresos-dia', async () => {
@@ -118,16 +127,19 @@ function registerReportesHandlers() {
     return rows;
   });
 
-  // ── Reporte Analítico Completo ────────────────────────────────
+  // ── Reporte Analítico Completo (Listas + Gráficos) ────────────
   ipcMain.handle('reportes:resumen', async (_event, filtros = {}) => {
     const { whereSql, params } = buildVentasWhere(filtros);
+    const agruparPorMes = isRangoAnual(filtros.fechaDesde, filtros.fechaHasta);
 
     const [[kpis]] = await query(
       `SELECT
         COUNT(DISTINCT v.id) AS cantidad_ventas,
         COALESCE(SUM(v.subtotal), 0) AS facturacion_bruta,
         COALESCE(SUM(v.total), 0) AS facturacion_neta,
-        COALESCE(AVG(v.total), 0) AS ticket_promedio
+        COALESCE(AVG(v.total), 0) AS ticket_promedio,
+        COALESCE(MIN(v.total), 0) AS venta_minima,
+        COALESCE(MAX(v.total), 0) AS venta_maxima
        FROM ventas v
        WHERE ${whereSql}`,
       params
@@ -142,11 +154,36 @@ function registerReportesHandlers() {
       params
     );
 
+    const serieSql = agruparPorMes
+      ? `SELECT
+          DATE_FORMAT(v.fecha, '%Y-%m') AS clave,
+          DATE_FORMAT(v.fecha, '%m/%Y') AS etiqueta,
+          COUNT(*) AS operaciones,
+          COALESCE(SUM(v.total), 0) AS ingresos
+         FROM ventas v
+         WHERE ${whereSql}
+         GROUP BY DATE_FORMAT(v.fecha, '%Y-%m'), DATE_FORMAT(v.fecha, '%m/%Y')
+         ORDER BY clave ASC`
+      : `SELECT
+          DATE_FORMAT(v.fecha, '%Y-%m-%d') AS clave,
+          DATE_FORMAT(v.fecha, '%d/%m') AS etiqueta,
+          COUNT(*) AS operaciones,
+          COALESCE(SUM(v.total), 0) AS ingresos
+         FROM ventas v
+         WHERE ${whereSql}
+         GROUP BY DATE_FORMAT(v.fecha, '%Y-%m-%d'), DATE_FORMAT(v.fecha, '%d/%m')
+         ORDER BY clave ASC`;
+
+    const [serieTemporal] = await query(serieSql, params);
+
     const [porMetodo] = await query(
-      `SELECT v.metodo_pago, COUNT(*) AS operaciones, COALESCE(SUM(v.total), 0) AS total
+      `SELECT
+        COALESCE(NULLIF(v.metodo_pago, ''), 'Otro') AS metodo_pago,
+        COUNT(*) AS operaciones,
+        COALESCE(SUM(v.total), 0) AS total
        FROM ventas v
        WHERE ${whereSql}
-       GROUP BY v.metodo_pago
+       GROUP BY metodo_pago
        ORDER BY total DESC`,
       params
     );
@@ -155,17 +192,21 @@ function registerReportesHandlers() {
       `SELECT
         COALESCE(NULLIF(v.terminal_id, ''), 'SIN ASIGNAR') AS terminal_id,
         COUNT(*) AS operaciones,
+        COALESCE(AVG(v.total), 0) AS ticket_promedio,
         COALESCE(SUM(v.total), 0) AS total
        FROM ventas v
        WHERE ${whereSql}
        GROUP BY terminal_id
-       ORDER BY total DESC`,
+       ORDER BY total DESC, operaciones DESC
+       LIMIT 10`,
       params
     );
 
     const [topProductos] = await query(
       `SELECT
+        p.id,
         p.nombre AS producto_nombre,
+        p.codigo_barras,
         COALESCE(SUM(vd.cantidad), 0) AS unidades_vendidas,
         COALESCE(SUM(vd.subtotal), 0) AS ingresos,
         COALESCE(SUM((vd.precio_unitario - vd.costo_unitario) * vd.cantidad), 0) AS ganancia
@@ -173,9 +214,9 @@ function registerReportesHandlers() {
        INNER JOIN ventas v ON v.id = vd.venta_id
        INNER JOIN productos p ON p.id = vd.producto_id
        WHERE ${whereSql}
-       GROUP BY p.id, p.nombre
-       ORDER BY ganancia DESC, unidades_vendidas DESC
-       LIMIT 15`,
+       GROUP BY p.id, p.nombre, p.codigo_barras
+       ORDER BY unidades_vendidas DESC, ingresos DESC
+       LIMIT 10`,
       params
     );
 
@@ -197,17 +238,40 @@ function registerReportesHandlers() {
 
     return {
       ok: true,
+      agrupacionTemporal: agruparPorMes ? 'mes' : 'dia',
       kpis: {
         cantidad_ventas: Number(kpis.cantidad_ventas) || 0,
         facturacion_bruta: Number(kpis.facturacion_bruta) || 0,
         facturacion_neta: facturacionNeta,
         ticket_promedio: Number(kpis.ticket_promedio) || 0,
+        venta_minima: Number(kpis.venta_minima) || 0,
+        venta_maxima: Number(kpis.venta_maxima) || 0,
         costo_mercaderia: costoMercaderia,
         ganancia_neta: Number((facturacionNeta - costoMercaderia).toFixed(2)),
       },
-      porMetodo,
-      porTerminal,
-      topProductos,
+      serieTemporal: serieTemporal.map((s) => ({
+        etiqueta: s.etiqueta,
+        operaciones: Number(s.operaciones) || 0,
+        ingresos: Number(s.ingresos) || 0,
+      })),
+      porMetodo: porMetodo.map((m) => ({
+        metodo_pago: m.metodo_pago,
+        operaciones: Number(m.operaciones) || 0,
+        total: Number(m.total) || 0,
+      })),
+      porTerminal: porTerminal.map((t) => ({
+        terminal_id: t.terminal_id,
+        operaciones: Number(t.operaciones) || 0,
+        ticket_promedio: Number(t.ticket_promedio) || 0,
+        total: Number(t.total) || 0,
+      })),
+      topProductos: topProductos.map((p) => ({
+        producto_nombre: p.producto_nombre,
+        codigo_barras: p.codigo_barras || '',
+        unidades_vendidas: Number(p.unidades_vendidas) || 0,
+        ingresos: Number(p.ingresos) || 0,
+        ganancia: Number(p.ganancia) || 0,
+      })),
       inventario: {
         valor_costo: Number(inventario?.valor_costo) || 0,
         valor_venta: Number(inventario?.valor_venta) || 0,
@@ -247,9 +311,39 @@ function registerReportesHandlers() {
       params
     );
 
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Ventas y Facturación');
+    const [topProductos] = await query(
+      `SELECT
+        p.nombre AS producto_nombre,
+        COALESCE(SUM(vd.cantidad), 0) AS unidades_vendidas,
+        COALESCE(SUM(vd.subtotal), 0) AS ingresos,
+        COALESCE(SUM((vd.precio_unitario - vd.costo_unitario) * vd.cantidad), 0) AS ganancia
+       FROM ventas_detalle vd
+       INNER JOIN ventas v ON v.id = vd.venta_id
+       INNER JOIN productos p ON p.id = vd.producto_id
+       WHERE ${whereSql}
+       GROUP BY p.id, p.nombre
+       ORDER BY unidades_vendidas DESC, ingresos DESC
+       LIMIT 10`,
+      params
+    );
 
+    const [porTerminal] = await query(
+      `SELECT
+        COALESCE(NULLIF(v.terminal_id, ''), 'SIN ASIGNAR') AS terminal_id,
+        COUNT(*) AS operaciones,
+        COALESCE(SUM(v.total), 0) AS total
+       FROM v_ventas v
+       WHERE ${whereSql}
+       GROUP BY terminal_id
+       ORDER BY total DESC
+       LIMIT 10`,
+      params
+    );
+
+    const workbook = new ExcelJS.Workbook();
+
+    // Hoja 1: Detalle de Ventas
+    const sheet = workbook.addWorksheet('Ventas y Facturación');
     sheet.columns = [
       { header: 'ID Venta', key: 'id', width: 10 },
       { header: 'Fecha', key: 'fecha', width: 20 },
@@ -264,7 +358,6 @@ function registerReportesHandlers() {
       { header: 'Comprobante ARCA', key: 'comprobante', width: 22 },
       { header: 'CAE', key: 'cae', width: 18 },
     ];
-
     sheet.getRow(1).font = { bold: true };
 
     for (const v of ventas) {
@@ -293,6 +386,48 @@ function registerReportesHandlers() {
         row.getCell(col).numFmt = '$#,##0.00';
       });
     }
+
+    // Hoja 2: Rankings Top 10
+    const sheetRank = workbook.addWorksheet('Top 10 Productos y Cajas');
+    sheetRank.columns = [
+      { header: 'Puesto', key: 'puesto', width: 10 },
+      { header: 'Producto', key: 'producto', width: 32 },
+      { header: 'Unidades Vendidas', key: 'unidades', width: 18 },
+      { header: 'Ingresos', key: 'ingresos', width: 16 },
+      { header: 'Ganancia', key: 'ganancia', width: 16 },
+    ];
+    sheetRank.getRow(1).font = { bold: true };
+
+    topProductos.forEach((p, idx) => {
+      const r = sheetRank.addRow({
+        puesto: idx + 1,
+        producto: p.producto_nombre,
+        unidades: Number(p.unidades_vendidas) || 0,
+        ingresos: Number(p.ingresos) || 0,
+        ganancia: Number(p.ganancia) || 0,
+      });
+      r.getCell('ingresos').numFmt = '$#,##0.00';
+      r.getCell('ganancia').numFmt = '$#,##0.00';
+    });
+
+    sheetRank.addRow({});
+    const headerCajas = sheetRank.addRow({
+      puesto: 'Puesto',
+      producto: 'Vendedor / Caja',
+      unidades: 'Operaciones',
+      ingresos: 'Total Recaudado',
+    });
+    headerCajas.font = { bold: true };
+
+    porTerminal.forEach((t, idx) => {
+      const r = sheetRank.addRow({
+        puesto: idx + 1,
+        producto: t.terminal_id,
+        unidades: Number(t.operaciones) || 0,
+        ingresos: Number(t.total) || 0,
+      });
+      r.getCell('ingresos').numFmt = '$#,##0.00';
+    });
 
     await workbook.xlsx.writeFile(filePath);
     return { ok: true, filePath };
