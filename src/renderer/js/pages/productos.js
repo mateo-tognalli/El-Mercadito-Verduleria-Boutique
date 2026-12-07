@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/productos.js
-// CRUD de Productos con barcode scanner
+// CRUD de Productos con barcode scanner y control de roles
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -18,6 +18,8 @@ window.Pages.productos = {
   },
 
   render() {
+    const isAdmin = App.isAdmin();
+
     return `
       <div class="page-container">
         <div class="page-header">
@@ -37,9 +39,11 @@ window.Pages.productos = {
             <button class="btn btn-secondary" id="btn-filter-stock">
               ${App.icons.alertTriangle} Stock Crítico
             </button>
-            <button class="btn btn-primary" id="btn-nuevo-producto">
-              ${App.icons.plus} Nuevo Producto
-            </button>
+            ${isAdmin ? `
+              <button class="btn btn-primary" id="btn-nuevo-producto">
+                ${App.icons.plus} Nuevo Producto
+              </button>
+            ` : ''}
           </div>
         </div>
 
@@ -47,33 +51,33 @@ window.Pages.productos = {
           <div class="table-toolbar">
             <div class="search-bar">
               <span class="search-icon">${App.icons.search}</span>
-              <input type="text" id="search-productos" class="form-input"
-                     placeholder="Buscar por nombre o código de barras...">
+              <input type="text" id="search-productos" class="form-input barcode-target"
+                     placeholder="Buscar por nombre o escanear código de barras...">
             </div>
           </div>
           <table style="width:100%; table-layout:fixed; border-collapse:collapse;">
             <colgroup>
-              <col style="width:14%;">
-              <col style="width:27%;">
-              <col style="width:17%;">
-              <col style="width:11%;">
-              <col style="width:11%;">
-              <col style="width:9%;">
-              <col style="width:11%;">
+              <col style="width:15%;">
+              <col style="width:${isAdmin ? '27%' : '39%'};">
+              <col style="width:${isAdmin ? '17%' : '22%'};">
+              ${isAdmin ? '<col style="width:11%;">' : ''}
+              <col style="width:12%;">
+              <col style="width:10%;">
+              ${isAdmin ? '<col style="width:11%;">' : ''}
             </colgroup>
             <thead>
               <tr>
                 <th style="text-align:left; vertical-align:middle;">Código</th>
                 <th style="text-align:left; vertical-align:middle;">Producto</th>
                 <th style="text-align:left; vertical-align:middle;">Proveedor</th>
-                <th style="text-align:left; vertical-align:middle;">Costo</th>
+                ${isAdmin ? '<th style="text-align:left; vertical-align:middle;">Costo</th>' : ''}
                 <th style="text-align:left; vertical-align:middle;">Precio</th>
                 <th style="text-align:left; vertical-align:middle;">Stock</th>
-                <th style="text-align:left; vertical-align:middle;">Acciones</th>
+                ${isAdmin ? '<th style="text-align:left; vertical-align:middle;">Acciones</th>' : ''}
               </tr>
             </thead>
             <tbody id="productos-tbody">
-              <tr><td colspan="7" class="table-empty"><p>Cargando...</p></td></tr>
+              <tr><td colspan="${isAdmin ? 7 : 5}" class="table-empty"><p>Cargando...</p></td></tr>
             </tbody>
           </table>
           <div id="productos-pagination"></div>
@@ -83,6 +87,8 @@ window.Pages.productos = {
   },
 
   async init() {
+    const isAdmin = App.isAdmin();
+
     // Precargar proveedores para el select del formulario
     try {
       const provRes = await window.api.proveedores.listar({});
@@ -95,15 +101,26 @@ window.Pages.productos = {
 
     // Buscar
     let searchTimeout;
-    document.getElementById('search-productos').addEventListener('input', (e) => {
+    const searchInput = document.getElementById('search-productos');
+    searchInput.addEventListener('input', (e) => {
       clearTimeout(searchTimeout);
       searchTimeout = setTimeout(() => this.loadData({ ...this.filtros, busqueda: e.target.value }, true), 300);
     });
 
-    // Nuevo producto
-    document.getElementById('btn-nuevo-producto').addEventListener('click', () => {
-      this.openForm();
-    });
+    // Permitir escaneo directo en la barra de búsqueda de Productos
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.start((code) => {
+        searchInput.value = code;
+        this.loadData({ ...this.filtros, busqueda: code }, true);
+      });
+    }
+
+    // Nuevo producto (solo admin)
+    if (isAdmin) {
+      document.getElementById('btn-nuevo-producto')?.addEventListener('click', () => {
+        this.openForm();
+      });
+    }
 
     // Filtrar stock crítico
     this._filterStockCritico = false;
@@ -114,22 +131,33 @@ window.Pages.productos = {
       this.loadData({ ...this.filtros, stock_critico: this._filterStockCritico }, true);
     });
 
-    // Delegación de eventos en tabla (evita XSS y rotura por comillas en nombres)
-    document.getElementById('productos-tbody').addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-action]');
-      if (!btn) return;
-      const id = Number(btn.dataset.id);
-      if (btn.dataset.action === 'edit') {
-        this.openForm(id);
-      } else if (btn.dataset.action === 'delete') {
-        this.deleteProducto(id, btn.dataset.nombre || '');
-      }
-    });
+    // Delegación de eventos en tabla (solo admin)
+    if (isAdmin) {
+      document.getElementById('productos-tbody').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const id = Number(btn.dataset.id);
+        if (btn.dataset.action === 'edit') {
+          this.openForm(id);
+        } else if (btn.dataset.action === 'delete') {
+          this.deleteProducto(id, btn.dataset.nombre || '');
+        }
+      });
+    }
+  },
+
+  destroy() {
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.stop();
+    }
   },
 
   async loadData(filtros = null, resetPagina = false) {
     if (filtros !== null) this.filtros = filtros;
     if (resetPagina) this.pagina = 1;
+
+    const isAdmin = App.isAdmin();
+    const colCount = isAdmin ? 7 : 5;
 
     try {
       const resultado = await window.api.productos.listar({
@@ -147,7 +175,7 @@ window.Pages.productos = {
       });
 
       if (productos.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" class="table-empty"><p>No se encontraron productos</p></td></tr>';
+        tbody.innerHTML = `<tr><td colspan="${colCount}" class="table-empty"><p>No se encontraron productos</p></td></tr>`;
         return;
       }
 
@@ -174,21 +202,23 @@ window.Pages.productos = {
             <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${codigoHtml}</td>
             <td class="font-bold" style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(p.nombre)}">${App.escapeHtml(p.nombre)}</td>
             <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.proveedor_nombre ? App.escapeHtml(p.proveedor_nombre) : '<span class="text-muted">—</span>'}</td>
-            <td style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.costo)}</td>
+            ${isAdmin ? `<td style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.costo)}</td>` : ''}
             <td class="font-bold" style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.precio_venta)}</td>
             <td style="text-align:left; vertical-align:middle; white-space:nowrap;">
               <span style="${stockBadgeStyle}">${App.formatQty(stock)}</span>
             </td>
-            <td style="text-align:left; vertical-align:middle; white-space:nowrap;">
-              <div class="table-actions" style="display:inline-flex; align-items:center; justify-content:flex-start; gap:4px; margin:0;">
-                <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
-                  ${App.icons.edit}
-                </button>
-                <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.nombre)}" title="Eliminar">
-                  ${App.icons.trash}
-                </button>
-              </div>
-            </td>
+            ${isAdmin ? `
+              <td style="text-align:left; vertical-align:middle; white-space:nowrap;">
+                <div class="table-actions" style="display:inline-flex; align-items:center; justify-content:flex-start; gap:4px; margin:0;">
+                  <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
+                    ${App.icons.edit}
+                  </button>
+                  <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.nombre)}" title="Eliminar">
+                    ${App.icons.trash}
+                  </button>
+                </div>
+              </td>
+            ` : ''}
           </tr>
         `;
       }).join('');
@@ -198,6 +228,11 @@ window.Pages.productos = {
   },
 
   async openForm(id = null) {
+    if (!App.isAdmin()) {
+      Toast.warning('Solo los administradores pueden crear o editar productos.');
+      return;
+    }
+
     let data = {
       codigo_barras: '', nombre: '', costo: '', precio_venta: '',
       alicuota_iva: '21.00', stock: '', stock_minimo: '5', proveedor_id: '',
@@ -268,11 +303,11 @@ window.Pages.productos = {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Stock Actual (unidades o kg)</label>
-            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="0.001" min="0" inputmode="decimal">
+            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="1" min="0" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Stock Mínimo (alerta)</label>
-            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="0.001" min="0" inputmode="decimal">
+            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="1" min="0" inputmode="decimal">
           </div>
         </div>
       `,
@@ -326,12 +361,24 @@ window.Pages.productos = {
 
         bindDecimal('form-stock');
         bindDecimal('form-stock-min');
-        document.getElementById('form-codigo').focus();
+
+        // Al escanear con lector de barras en el campo código, pasar directo al Nombre
+        const codeInput = document.getElementById('form-codigo');
+        codeInput?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            document.getElementById('form-nombre')?.focus();
+          }
+        });
+
+        codeInput?.focus();
       },
     });
   },
 
   deleteProducto(id, nombre) {
+    if (!App.isAdmin()) return;
     Modal.confirm(
       'Eliminar Producto',
       `¿Estás seguro de eliminar <strong>${App.escapeHtml(nombre)}</strong>?`,

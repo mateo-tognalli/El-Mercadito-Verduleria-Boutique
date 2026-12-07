@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
   password VARCHAR(255) NOT NULL,
   nombre_completo VARCHAR(150) NOT NULL,
   email VARCHAR(150) NULL,
-  rol ENUM('admin', 'cajero') NOT NULL DEFAULT 'admin',
+  rol ENUM('admin', 'empleado', 'cajero') NOT NULL DEFAULT 'admin',
   activo TINYINT(1) NOT NULL DEFAULT 1,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

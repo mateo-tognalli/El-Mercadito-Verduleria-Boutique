@@ -13,7 +13,16 @@ contextBridge.exposeInMainWorld('api', {
 
   auth: {
     login: (credentials) => ipcRenderer.invoke('auth:login', credentials),
+    syncSession: (userId) => ipcRenderer.invoke('auth:sync-session', userId),
+    logout: () => ipcRenderer.invoke('auth:logout'),
     recuperarMaestro: (data) => ipcRenderer.invoke('auth:recuperar-maestro', data),
+  },
+
+  usuarios: {
+    listar: () => ipcRenderer.invoke('usuarios:listar'),
+    crear: (data) => ipcRenderer.invoke('usuarios:crear', data),
+    actualizar: (data) => ipcRenderer.invoke('usuarios:actualizar', data),
+    eliminar: (id) => ipcRenderer.invoke('usuarios:eliminar', id),
   },
 
   clientes: {

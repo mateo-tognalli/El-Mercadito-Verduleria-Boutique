@@ -585,7 +585,9 @@ img {
 /* ── SEARCH BAR ──────────────────────────────────────────── */
 .search-bar {
   position: relative;
-  max-width: 400px;
+  width: 100%;
+  max-width: 680px;
+  flex: 1 1 480px;
 }
 
 .search-bar .search-icon {
@@ -604,6 +606,7 @@ img {
 
 .search-bar .form-input {
   padding-left: 40px;
+  width: 100%;
 }
 
 /* ── CARDS ────────────────────────────────────────────────── */

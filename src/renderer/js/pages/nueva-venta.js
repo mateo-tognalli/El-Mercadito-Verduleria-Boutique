@@ -46,7 +46,7 @@ window.Pages['nueva-venta'] = {
               <div class="search-bar" style="max-width:100%;">
                 <span class="search-icon">${App.icons.search}</span>
                 <input type="text" id="pos-search-input" class="form-input barcode-target"
-                       placeholder="🔍 Buscar producto o escanear código de barras..." autofocus>
+                       placeholder="Buscar producto o escanear código de barras..." autofocus>
               </div>
             </div>
             <div class="pos-product-list" id="pos-product-list">
@@ -175,10 +175,13 @@ window.Pages['nueva-venta'] = {
         e.preventDefault();
         e.stopPropagation();
         if (typeof BarcodeScanner !== 'undefined') BarcodeScanner._buffer = '';
-        const code = searchInput.value.trim();
+        const rawCode = searchInput.value.trim();
+        const code = rawCode.toLowerCase();
         if (!code) return;
 
-        const producto = this.allProductos.find((p) => p.codigo_barras === code);
+        const producto = this.allProductos.find(
+          (p) => (p.codigo_barras || '').trim().toLowerCase() === code
+        );
         if (producto) {
           const agregado = this.addToCart(producto);
           searchInput.value = '';
@@ -186,8 +189,10 @@ window.Pages['nueva-venta'] = {
           if (agregado) {
             Toast.success(`${producto.nombre} agregado al carrito.`);
           }
+          searchInput.focus();
         } else {
-          Toast.warning(`Producto con código "${code}" no encontrado.`);
+          Toast.warning(`Producto con código "${rawCode}" no encontrado.`);
+          searchInput.select();
         }
       }
     });
@@ -198,7 +203,10 @@ window.Pages['nueva-venta'] = {
       if (!itemEl) return;
       const prodId = Number(itemEl.dataset.productId);
       const producto = this.allProductos.find((p) => p.id === prodId);
-      if (producto) this.addToCart(producto);
+      if (producto) {
+        this.addToCart(producto);
+        searchInput?.focus();
+      }
     });
 
     // Botón para vaciar todo el carrito
@@ -232,17 +240,23 @@ window.Pages['nueva-venta'] = {
       this.setCartQty(prodId, parseFloat(input.value));
     });
 
-    BarcodeScanner.start((code) => {
-      const producto = this.allProductos.find((p) => p.codigo_barras === code);
-      if (producto) {
-        const agregado = this.addToCart(producto);
-        if (agregado) {
-          Toast.success(`${producto.nombre} agregado al carrito.`);
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.start((code) => {
+        const normalized = code.trim().toLowerCase();
+        const producto = this.allProductos.find(
+          (p) => (p.codigo_barras || '').trim().toLowerCase() === normalized
+        );
+        if (producto) {
+          const agregado = this.addToCart(producto);
+          if (agregado) {
+            Toast.success(`${producto.nombre} agregado al carrito.`);
+          }
+          document.getElementById('pos-search-input')?.focus();
+        } else {
+          Toast.warning(`Código "${code}" no encontrado.`);
         }
-      } else {
-        Toast.warning(`Código "${code}" no encontrado.`);
-      }
-    });
+      });
+    }
 
     const interesInput = document.getElementById('pos-interes');
     const descuentoInput = document.getElementById('pos-descuento');
@@ -260,6 +274,8 @@ window.Pages['nueva-venta'] = {
     document.getElementById('pay-efectivo').addEventListener('click', () => this.setPaymentMethod('Efectivo'));
     document.getElementById('pay-transferencia').addEventListener('click', () => this.setPaymentMethod('Transferencia'));
     document.getElementById('btn-cobrar').addEventListener('click', () => this.confirmarVenta());
+
+    searchInput?.focus();
   },
 
   async refreshProductosSilencioso() {
@@ -292,7 +308,9 @@ window.Pages['nueva-venta'] = {
 
   destroy() {
     clearTimeout(this._searchTimeout);
-    BarcodeScanner.stop();
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.stop();
+    }
   },
 
   notifyStockInsuficiente(productoId, mensaje) {
@@ -946,6 +964,9 @@ window.Pages['nueva-venta'] = {
               btn.textContent = '🧾 Facturar en ARCA';
             }
           });
+        },
+        onClose: () => {
+          document.getElementById('pos-search-input')?.focus();
         },
       });
     } catch (error) {

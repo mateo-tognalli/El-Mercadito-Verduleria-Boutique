@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/clientes.js
-// CRUD de Clientes con tabla + modal
+// CRUD de Clientes con tabla + modal y control de roles
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -82,7 +82,7 @@ window.Pages.clientes = {
       const id = Number(btn.dataset.id);
       if (btn.dataset.action === 'edit') {
         this.openForm(id);
-      } else if (btn.dataset.action === 'delete') {
+      } else if (btn.dataset.action === 'delete' && App.isAdmin()) {
         this.deleteCliente(id, btn.dataset.nombre || '');
       }
     });
@@ -91,6 +91,8 @@ window.Pages.clientes = {
   async loadData(busqueda = null, resetPagina = false) {
     if (busqueda !== null) this.busqueda = busqueda;
     if (resetPagina) this.pagina = 1;
+
+    const isAdmin = App.isAdmin();
 
     try {
       const resultado = await window.api.clientes.listar({
@@ -123,9 +125,11 @@ window.Pages.clientes = {
               <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${c.id}" title="Editar">
                 ${App.icons.edit}
               </button>
-              <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${c.id}" data-nombre="${App.escapeHtml(c.nombre)}" title="Eliminar">
-                ${App.icons.trash}
-              </button>
+              ${isAdmin ? `
+                <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${c.id}" data-nombre="${App.escapeHtml(c.nombre)}" title="Eliminar">
+                  ${App.icons.trash}
+                </button>
+              ` : ''}
             </div>
           </td>
         </tr>
@@ -204,6 +208,7 @@ window.Pages.clientes = {
   },
 
   deleteCliente(id, nombre) {
+    if (!App.isAdmin()) return;
     Modal.confirm(
       'Eliminar Cliente',
       `¿Estás seguro de eliminar a <strong>${App.escapeHtml(nombre)}</strong>? Esta acción se puede deshacer desde la base de datos.`,

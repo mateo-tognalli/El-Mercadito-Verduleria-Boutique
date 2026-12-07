@@ -25,7 +25,7 @@ async function bootstrapDatabase(connConfig) {
 
     // Migraciones automáticas para bases de datos existentes
     const alterChecks = [
-      { table: 'usuarios', col: 'rol', def: "ENUM('admin','cajero') NOT NULL DEFAULT 'admin'" },
+      { table: 'usuarios', col: 'rol', def: "ENUM('admin','empleado','cajero') NOT NULL DEFAULT 'admin'" },
       { table: 'usuarios', col: 'activo', def: 'TINYINT(1) NOT NULL DEFAULT 1' },
       { table: 'usuarios', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
       { table: 'codigos_recuperacion', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
@@ -59,6 +59,12 @@ async function bootstrapDatabase(connConfig) {
         await conn.query(`ALTER TABLE \`${item.table}\` ADD COLUMN \`${item.col}\` ${item.def}`);
       }
     }
+
+    // Asegurar que la columna rol acepte 'empleado' en instalaciones anteriores
+    await conn.query(`
+      ALTER TABLE \`usuarios\`
+      MODIFY COLUMN \`rol\` ENUM('admin','empleado','cajero') NOT NULL DEFAULT 'admin'
+    `);
 
     // Asegurar soporte decimal (hasta 3 decimales) en stock de productos
     await conn.query(`

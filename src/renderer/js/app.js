@@ -10,7 +10,7 @@ const App = {
   appView: null,
   mainContent: null,
 
-  init() {
+  async init() {
     this.authView = document.getElementById('auth-view');
     this.appView = document.getElementById('app-view');
     this.mainContent = document.getElementById('main-content');
@@ -21,7 +21,19 @@ const App = {
     const savedUser = sessionStorage.getItem('user');
     if (savedUser) {
       try {
-        this.user = JSON.parse(savedUser);
+        const parsed = JSON.parse(savedUser);
+        if (window.api?.auth?.syncSession) {
+          const verifiedUser = await window.api.auth.syncSession(parsed.id);
+          if (!verifiedUser) {
+            sessionStorage.removeItem('user');
+            this.showAuth('login');
+            return;
+          }
+          this.user = verifiedUser;
+          sessionStorage.setItem('user', JSON.stringify(verifiedUser));
+        } else {
+          this.user = parsed;
+        }
         this.showApp();
       } catch {
         sessionStorage.removeItem('user');
@@ -110,10 +122,13 @@ const App = {
     this.showApp();
   },
 
-  logout() {
+  async logout() {
     if (this.currentPage && window.Pages[this.currentPage]?.destroy) {
       window.Pages[this.currentPage].destroy();
     }
+    try {
+      await window.api?.auth?.logout?.();
+    } catch { }
     this.user = null;
     this.currentPage = null;
     sessionStorage.removeItem('user');
@@ -147,7 +162,7 @@ const App = {
       avatar.textContent = (this.user.nombre_completo || this.user.username).charAt(0).toUpperCase();
     }
     if (roleEl && this.user) {
-      roleEl.textContent = this.isAdmin() ? 'Administrador' : 'Cajero';
+      roleEl.textContent = this.isAdmin() ? 'Administrador' : 'Empleado';
     }
 
     this.applyRolePermissions();

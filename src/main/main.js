@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, Menu } = require('electron');
 const path = require('path');
 const { paths, ensureDirectories } = require('./paths');
 
@@ -27,11 +27,17 @@ if (!gotTheLock) {
 }
 
 function createWindow() {
+  // Eliminar barra superior nativa (File, Edit, View, Window, Help)
+  Menu.setApplicationMenu(null);
+
+  const isDev = !app.isPackaged;
+
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 760,
     minWidth: 1024,
     minHeight: 650,
+    autoHideMenuBar: true,
     title: 'El Mercadito — Sistema de Ventas',
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'logo.png'),
     webPreferences: {
@@ -39,8 +45,24 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      devTools: isDev,
     },
   });
+
+  mainWindow.setMenuBarVisibility(false);
+
+  // Bloquear atajos de Herramientas de Desarrollador en el sistema instalado
+  if (!isDev) {
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      const key = String(input.key || '').toUpperCase();
+      const isDevToolsShortcut =
+        key === 'F12' ||
+        ((input.control || input.meta) && input.shift && ['I', 'J', 'C'].includes(key));
+      if (isDevToolsShortcut) {
+        event.preventDefault();
+      }
+    });
+  }
 
   // Bloquear navegación externa o apertura de ventanas no controladas
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

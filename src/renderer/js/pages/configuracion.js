@@ -1,12 +1,27 @@
 // ============================================================
 // src/renderer/js/pages/configuracion.js
-// Configuración de Terminal LAN, Negocio/ARCA, Clave Maestra y Backup
+// Configuración de Usuarios/Roles, Terminal LAN, Negocio/ARCA, Clave Maestra y Backup
 // ============================================================
 
 window.Pages = window.Pages || {};
 
 window.Pages.configuracion = {
+  usuariosList: [],
+
   render() {
+    if (!App.isAdmin()) {
+      return `
+        <div class="page-container">
+          <div class="card">
+            <div class="card-body">
+              <h3>Acceso restringido</h3>
+              <p class="text-muted">Solo los usuarios con rol Administrador pueden ingresar a Configuración.</p>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return `
       <div class="page-container">
         <div class="page-header">
@@ -19,12 +34,44 @@ window.Pages.configuracion = {
             </div>
             <div>
               <h1 class="page-title">Configuración</h1>
-              <p class="page-subtitle">Red Multi-Caja LAN, Facturación ARCA, Seguridad y Respaldos</p>
+              <p class="page-subtitle">Usuarios y Roles, Red Multi-Caja LAN, Facturación ARCA, Seguridad y Respaldos</p>
             </div>
           </div>
         </div>
 
-        <div style="max-width:760px;">
+        <div style="max-width:820px;">
+          <!-- Gestión de Usuarios y Roles -->
+          <div class="config-section">
+            <h3 class="config-section-title">👥 Usuarios y Roles del Sistema</h3>
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">Cuentas de Acceso (Administradores y Empleados)</span>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-nuevo-usuario">
+                  ${App.icons.plus} Nuevo Usuario
+                </button>
+              </div>
+              <div class="card-body" style="padding:0;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Nombre</th>
+                      <th>Usuario</th>
+                      <th>Rol</th>
+                      <th>Estado</th>
+                      <th class="text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cfg-usuarios-tbody">
+                    <tr><td colspan="5" class="table-empty"><p>Cargando usuarios...</p></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <p class="form-hint mt-1">
+              Los usuarios con rol <strong>Empleado</strong> pueden realizar ventas, consultar precios/stock, gestionar clientes y ver historial, pero no tienen acceso a Configuración, Compras, Proveedores, Reportes ni Costos.
+            </p>
+          </div>
+
           <!-- Estado Clúster LAN y Terminal -->
           <div class="config-section">
             <h3 class="config-section-title">🖥️ Esta Terminal / Caja (Red LAN Automática)</h3>
@@ -151,8 +198,140 @@ window.Pages.configuracion = {
     `;
   },
 
-  async loadData() {
+  async loadUsuarios() {
+    const tbody = document.getElementById('cfg-usuarios-tbody');
+    if (!tbody || !window.api?.usuarios?.listar) return;
+
     try {
+      this.usuariosList = await window.api.usuarios.listar();
+      if (this.usuariosList.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="table-empty"><p>No hay usuarios registrados</p></td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = this.usuariosList.map((u) => {
+        const esAdmin = u.rol === 'admin';
+        const rolBadge = esAdmin
+          ? '<span class="badge badge-primary">Administrador</span>'
+          : '<span class="badge badge-info">Empleado</span>';
+        const estadoBadge = u.activo
+          ? '<span class="badge badge-success">Activo</span>'
+          : '<span class="badge badge-danger">Inactivo</span>';
+        const esPropio = App.user && Number(App.user.id) === Number(u.id);
+
+        return `
+          <tr>
+            <td class="font-bold">${App.escapeHtml(u.nombre_completo)} ${esPropio ? '<span class="text-muted" style="font-weight:400;">(Vos)</span>' : ''}</td>
+            <td><span class="font-mono">${App.escapeHtml(u.username)}</span></td>
+            <td>${rolBadge}</td>
+            <td>${estadoBadge}</td>
+            <td class="text-right">
+              <div class="table-actions" style="justify-content:flex-end;">
+                <button type="button" class="btn btn-ghost btn-sm" data-user-action="edit" data-id="${u.id}" title="Editar usuario">
+                  ${App.icons.edit}
+                </button>
+                ${!esPropio ? `
+                  <button type="button" class="btn btn-ghost btn-sm" data-user-action="delete" data-id="${u.id}" data-nombre="${App.escapeHtml(u.nombre_completo)}" title="Eliminar usuario">
+                    ${App.icons.trash}
+                  </button>
+                ` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    } catch (e) {
+      Toast.error('Error al cargar usuarios: ' + e.message);
+    }
+  },
+
+  openUsuarioForm(userId = null) {
+    const existing = userId ? this.usuariosList.find((u) => Number(u.id) === Number(userId)) : null;
+    const data = existing || {
+      nombre_completo: '',
+      username: '',
+      rol: 'empleado',
+      activo: 1,
+    };
+
+    Modal.open({
+      title: existing ? 'Editar Usuario' : 'Nuevo Usuario',
+      body: `
+        <div class="form-group">
+          <label class="form-label">Nombre Completo *</label>
+          <input type="text" id="usr-nombre" class="form-input" value="${App.escapeHtml(data.nombre_completo)}" placeholder="Ej: Juan Pérez">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Usuario de Ingreso *</label>
+            <input type="text" id="usr-username" class="form-input" value="${App.escapeHtml(data.username)}" placeholder="Ej: caja1" autocomplete="off">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Rol *</label>
+            <select id="usr-rol" class="form-select">
+              <option value="empleado" ${data.rol !== 'admin' ? 'selected' : ''}>Empleado (Sin Configuración)</option>
+              <option value="admin" ${data.rol === 'admin' ? 'selected' : ''}>Administrador (Acceso Total)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">${existing ? 'Nueva Contraseña (dejar vacío para no cambiar)' : 'Contraseña *'}</label>
+            <input type="password" id="usr-password" class="form-input" placeholder="Mínimo 4 caracteres" autocomplete="new-password">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Estado</label>
+            <select id="usr-activo" class="form-select">
+              <option value="1" ${data.activo ? 'selected' : ''}>Activo</option>
+              <option value="0" ${!data.activo ? 'selected' : ''}>Inactivo (Bloqueado)</option>
+            </select>
+          </div>
+        </div>
+      `,
+      saveText: existing ? 'Guardar Cambios' : 'Crear Usuario',
+      onSave: async () => {
+        const payload = {
+          nombre_completo: document.getElementById('usr-nombre').value.trim(),
+          username: document.getElementById('usr-username').value.trim().toLowerCase(),
+          rol: document.getElementById('usr-rol').value,
+          password: document.getElementById('usr-password').value,
+          activo: Number(document.getElementById('usr-activo').value) === 1,
+        };
+
+        if (!payload.nombre_completo || !payload.username) {
+          Toast.warning('Completá el nombre completo y el usuario.');
+          return;
+        }
+        if (!existing && payload.password.length < 4) {
+          Toast.warning('Ingresá una contraseña de al menos 4 caracteres.');
+          return;
+        }
+
+        Modal.setLoading(true);
+        try {
+          if (existing) {
+            await window.api.usuarios.actualizar({ id: existing.id, ...payload });
+            Toast.success('Usuario actualizado correctamente.');
+          } else {
+            await window.api.usuarios.crear(payload);
+            Toast.success('Usuario creado correctamente.');
+          }
+          Modal.close();
+          await this.loadUsuarios();
+        } catch (err) {
+          Toast.error(err.message);
+          Modal.setLoading(false);
+        }
+      },
+      onOpen: () => document.getElementById('usr-nombre')?.focus(),
+    });
+  },
+
+  async loadData() {
+    if (!App.isAdmin()) return;
+
+    try {
+      await this.loadUsuarios();
       const { config, terminal } = await window.api.config.obtenerTodas();
 
       document.getElementById('cfg-cluster-info').textContent =
@@ -184,7 +363,37 @@ window.Pages.configuracion = {
   },
 
   async init() {
+    if (!App.isAdmin()) return;
+
     await this.loadData();
+
+    document.getElementById('btn-nuevo-usuario')?.addEventListener('click', () => {
+      this.openUsuarioForm();
+    });
+
+    document.getElementById('cfg-usuarios-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-user-action]');
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      if (btn.dataset.userAction === 'edit') {
+        this.openUsuarioForm(id);
+      } else if (btn.dataset.userAction === 'delete') {
+        Modal.confirm(
+          'Eliminar Usuario',
+          `¿Estás seguro de eliminar al usuario <strong>${App.escapeHtml(btn.dataset.nombre || '')}</strong>?`,
+          async () => {
+            try {
+              await window.api.usuarios.eliminar(id);
+              Toast.success('Usuario eliminado.');
+              await this.loadUsuarios();
+            } catch (err) {
+              Toast.error(err.message);
+            }
+          },
+          'Eliminar'
+        );
+      }
+    });
 
     document.getElementById('btn-save-terminal').addEventListener('click', async () => {
       try {

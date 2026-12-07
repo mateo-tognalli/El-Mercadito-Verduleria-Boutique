@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/compras.js
-// Registro e historial de compras (ingreso de mercadería)
+// Registro e historial de compras (ingreso de mercadería con lector de barras)
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -53,7 +53,7 @@ window.Pages.compras = {
 
             <!-- Agregar producto -->
             <div style="border:1px solid var(--border-light); border-radius:var(--radius-md); padding:16px; margin-bottom:20px; background:var(--bg);">
-              <div class="form-label" style="margin-bottom:12px;">Agregar Producto</div>
+              <div class="form-label" style="margin-bottom:12px;">Agregar Producto (Seleccionar o escanear código de barras)</div>
               <div class="form-row-3">
                 <div class="form-group" style="margin-bottom:0;">
                   <select id="compra-producto" class="form-select">
@@ -61,7 +61,7 @@ window.Pages.compras = {
                   </select>
                 </div>
                 <div class="form-group" style="margin-bottom:0;">
-                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.001" step="0.001" inputmode="decimal">
+                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.001" step="1" inputmode="decimal">
                 </div>
                 <div class="form-group" style="margin-bottom:0; display:flex; gap:8px;">
                   <input type="number" id="compra-costo" class="form-input" placeholder="Costo unit." min="0" step="0.01" inputmode="decimal">
@@ -149,6 +149,27 @@ window.Pages.compras = {
 
     await this.loadData();
 
+    // Escaneo directo con lector de código de barras en Compras
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.start((code) => {
+        const normalized = code.trim().toLowerCase();
+        const prod = this.productosList.find(
+          (p) => (p.codigo_barras || '').trim().toLowerCase() === normalized
+        );
+        if (prod) {
+          const prodSelect = document.getElementById('compra-producto');
+          const costoInput = document.getElementById('compra-costo');
+          const cantInput = document.getElementById('compra-cantidad');
+          if (prodSelect) prodSelect.value = String(prod.id);
+          if (costoInput) costoInput.value = prod.costo ?? '';
+          Toast.info(`Producto escaneado: ${prod.nombre}`);
+          cantInput?.focus();
+        } else {
+          Toast.warning(`Producto con código "${code}" no encontrado.`);
+        }
+      });
+    }
+
     // Auto-fill costo al seleccionar producto
     document.getElementById('compra-producto').addEventListener('change', (e) => {
       const opt = e.target.selectedOptions[0];
@@ -212,6 +233,12 @@ window.Pages.compras = {
       if (!btn) return;
       this.verDetalle(Number(btn.dataset.detalleId));
     });
+  },
+
+  destroy() {
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.stop();
+    }
   },
 
   async loadData() {

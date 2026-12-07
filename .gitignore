@@ -26,4 +26,6 @@ npm-debug.log*
 backups/
 
 # Binarios pesados de MySQL embebido (solo raíz)
-/vendor/
+/vendor/release/
+
+release/
