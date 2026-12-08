@@ -1,25 +1,32 @@
 // ============================================================
 // src/renderer/js/components/modal.js
-// Componente de modal reutilizable.
-// Uso: Modal.open({ title, body, onSave }), Modal.confirm(...)
+// Componente de modal reutilizable con Focus Trap y protección contra cierre accidental
 // ============================================================
 
 const Modal = {
   overlay: null,
+  _keyHandler: null,
+  _onCloseCallback: null,
+  _previousFocus: null,
 
-  /**
-   * Abre un modal genérico.
-   * @param {Object} options
-   * @param {string} options.title - Título del modal
-   * @param {string} options.body - HTML del cuerpo
-   * @param {string} [options.size] - 'lg' para modal grande
-   * @param {string} [options.saveText] - Texto del botón guardar (default: 'Guardar')
-   * @param {string} [options.saveClass] - Clase CSS del botón guardar
-   * @param {Function} [options.onSave] - Callback al hacer click en guardar
-   * @param {Function} [options.onOpen] - Callback después de abrir (para bindings)
-   */
+  _getFocusableElements(container) {
+    if (!container) return [];
+    const selector = [
+      'a[href]',
+      'button:not([disabled])',
+      'input:not([disabled]):not([type="hidden"])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(', ');
+
+    return Array.from(container.querySelectorAll(selector)).filter((el) => {
+      return el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden';
+    });
+  },
+
   open(options) {
-    this.close(); // Cerrar cualquier modal previo de forma aislada
+    this.close(true); // Cerrar cualquier modal previo sin disparar restauraciones intermedias
 
     const {
       title = '',
@@ -29,15 +36,19 @@ const Modal = {
       saveClass = 'btn-primary',
       onSave = null,
       onOpen = null,
+      onClose = null,
     } = options;
+
+    this._previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this._onCloseCallback = typeof onClose === 'function' ? onClose : null;
 
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
     overlay.innerHTML = `
-      <div class="modal ${size === 'lg' ? 'modal-lg' : ''}">
+      <div class="modal ${size === 'lg' ? 'modal-lg' : ''}" role="dialog" aria-modal="true" tabindex="-1">
         <div class="modal-header">
           <h3 class="modal-title">${title}</h3>
-          <button class="modal-close" id="modal-close-btn">
+          <button type="button" class="modal-close" id="modal-close-btn" title="Cerrar (Esc)">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
             </svg>
@@ -46,8 +57,8 @@ const Modal = {
         <div class="modal-body">${body}</div>
         ${onSave ? `
           <div class="modal-footer">
-            <button class="btn btn-secondary" id="modal-cancel-btn">Cancelar</button>
-            <button class="btn ${saveClass}" id="modal-save-btn">${saveText}</button>
+            <button type="button" class="btn btn-secondary" id="modal-cancel-btn">Cancelar</button>
+            <button type="button" class="btn ${saveClass}" id="modal-save-btn">${saveText}</button>
           </div>
         ` : ''}
       </div>
@@ -55,11 +66,10 @@ const Modal = {
 
     document.body.appendChild(overlay);
     this.overlay = overlay;
+    const modalBox = overlay.querySelector('.modal');
 
-    // Trigger animation
     requestAnimationFrame(() => overlay.classList.add('visible'));
 
-    // Event listeners
     overlay.querySelector('#modal-close-btn').addEventListener('click', () => this.close());
     overlay.querySelector('#modal-cancel-btn')?.addEventListener('click', () => this.close());
 
@@ -71,26 +81,78 @@ const Modal = {
       });
     }
 
-    // Cerrar con click fuera del modal
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) this.close();
+    // Cerrar solo si tanto mousedown como mouseup ocurrieron fuera del cuadro del modal
+    let startedOutside = false;
+    overlay.addEventListener('mousedown', (e) => {
+      startedOutside = e.target === overlay;
+    });
+    overlay.addEventListener('mouseup', (e) => {
+      if (startedOutside && e.target === overlay) {
+        this.close();
+      }
+      startedOutside = false;
     });
 
-    // Cerrar con Escape
-    this._escHandler = (e) => {
-      if (e.key === 'Escape') this.close();
-    };
-    document.addEventListener('keydown', this._escHandler);
+    // Focus Trap (Tab / Shift+Tab) + cierre con Escape
+    this._keyHandler = (e) => {
+      if (this.overlay !== overlay) return;
 
-    // Callback después de abrir
-    if (onOpen) {
-      requestAnimationFrame(() => onOpen(overlay));
-    }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.close();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const focusables = this._getFocusableElements(modalBox);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          modalBox.focus();
+          return;
+        }
+
+        const firstEl = focusables[0];
+        const lastEl = focusables[focusables.length - 1];
+        const active = document.activeElement;
+
+        if (!modalBox.contains(active)) {
+          e.preventDefault();
+          firstEl.focus();
+          return;
+        }
+
+        if (e.shiftKey) {
+          if (active === firstEl || active === modalBox) {
+            e.preventDefault();
+            lastEl.focus();
+          }
+        } else {
+          if (active === lastEl) {
+            e.preventDefault();
+            firstEl.focus();
+          }
+        }
+      }
+    };
+    document.addEventListener('keydown', this._keyHandler, true);
+
+    requestAnimationFrame(() => {
+      if (onOpen) {
+        onOpen(overlay);
+      }
+      // Garantizar que el foco quede dentro del modal si onOpen no enfocó ningún elemento
+      if (!modalBox.contains(document.activeElement)) {
+        const focusables = this._getFocusableElements(modalBox);
+        if (focusables.length > 0) {
+          focusables[0].focus();
+        } else {
+          modalBox.focus();
+        }
+      }
+    });
   },
 
-  /**
-   * Modal de confirmación (tipo confirm dialog).
-   */
   confirm(title, message, onConfirm, confirmText = 'Confirmar') {
     this.open({
       title,
@@ -101,13 +163,18 @@ const Modal = {
         this.close();
         if (onConfirm) onConfirm();
       },
+      onOpen: (overlay) => {
+        overlay.querySelector('#modal-save-btn')?.focus();
+      },
     });
   },
 
-  /**
-   * Cierra el modal activo sin afectar a futuros modales.
-   */
-  close() {
+  close(silent = false) {
+    if (this._keyHandler) {
+      document.removeEventListener('keydown', this._keyHandler, true);
+      this._keyHandler = null;
+    }
+
     if (this.overlay) {
       const targetOverlay = this.overlay;
       this.overlay = null;
@@ -117,15 +184,21 @@ const Modal = {
         targetOverlay.remove();
       }, 250);
     }
-    if (this._escHandler) {
-      document.removeEventListener('keydown', this._escHandler);
-      this._escHandler = null;
+
+    const onCloseCb = this._onCloseCallback;
+    const prevFocus = this._previousFocus;
+    this._onCloseCallback = null;
+    this._previousFocus = null;
+
+    if (!silent) {
+      if (onCloseCb) {
+        onCloseCb();
+      } else if (prevFocus && document.body.contains(prevFocus)) {
+        prevFocus.focus();
+      }
     }
   },
 
-  /**
-   * Helper: establece loading en el botón guardar.
-   */
   setLoading(loading) {
     const btn = this.overlay?.querySelector('#modal-save-btn');
     if (!btn) return;

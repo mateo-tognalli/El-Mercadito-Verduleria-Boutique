@@ -2,15 +2,38 @@ const { ipcMain } = require('electron');
 const { query, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
 
+function normalizarSoloDigitos(valor) {
+  if (valor === null || valor === undefined) return '';
+  return String(valor).replace(/\D/g, '');
+}
+
+function validarDatosProveedor({ telefono, cuit }) {
+  const telLimpio = normalizarSoloDigitos(telefono);
+  const cuitLimpio = normalizarSoloDigitos(cuit);
+
+  if (telLimpio && (telLimpio.length < 6 || telLimpio.length > 20)) {
+    throw new Error('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+  }
+
+  if (cuitLimpio && (cuitLimpio.length < 7 || cuitLimpio.length > 11)) {
+    throw new Error('El CUIT/DNI debe contener entre 7 y 11 dígitos numéricos sin guiones.');
+  }
+
+  return {
+    telefono: telLimpio || null,
+    cuit: cuitLimpio || null,
+  };
+}
+
 function registerProveedoresHandlers() {
   ipcMain.handle('proveedores:listar', async (_event, filtros = {}) => {
     const params = [];
     const conditions = [];
 
     if (filtros.busqueda) {
-      conditions.push('(razon_social LIKE ? OR contacto LIKE ? OR cuit LIKE ?)');
+      conditions.push('(razon_social LIKE ? OR contacto LIKE ? OR telefono LIKE ? OR cuit LIKE ?)');
       const like = `%${filtros.busqueda}%`;
-      params.push(like, like, like);
+      params.push(like, like, like, like);
     }
 
     const whereClause = conditions.length > 0 ? ' WHERE ' + conditions.join(' AND ') : '';
@@ -37,11 +60,31 @@ function registerProveedoresHandlers() {
 
   ipcMain.handle('proveedores:crear', async (_event, data) => {
     const { razon_social, contacto, telefono, cuit, observaciones } = data;
-    if (!razon_social || razon_social.trim() === '') throw new Error('La razón social es requerida.');
+    if (!razon_social || razon_social.trim() === '') {
+      throw new Error('La razón social es requerida.');
+    }
+
+    const limpios = validarDatosProveedor({ telefono, cuit });
+
+    if (limpios.cuit) {
+      const [existing] = await query(
+        'SELECT id FROM proveedores WHERE cuit = ? AND deleted_at IS NULL',
+        [limpios.cuit]
+      );
+      if (existing.length > 0) {
+        throw new Error(`Ya existe un proveedor activo con el CUIT/DNI "${limpios.cuit}".`);
+      }
+    }
 
     const [result] = await query(
       'INSERT INTO proveedores (razon_social, contacto, telefono, cuit, observaciones) VALUES (?, ?, ?, ?, ?)',
-      [razon_social.trim(), contacto || null, telefono || null, cuit || null, observaciones || null]
+      [
+        razon_social.trim(),
+        contacto?.trim() || null,
+        limpios.telefono,
+        limpios.cuit,
+        observaciones?.trim() || null,
+      ]
     );
     cluster.notifyDataMutated('proveedores');
     return { id: result.insertId, success: true };
@@ -50,11 +93,32 @@ function registerProveedoresHandlers() {
   ipcMain.handle('proveedores:actualizar', async (_event, data) => {
     const { id, razon_social, contacto, telefono, cuit, observaciones } = data;
     if (!id) throw new Error('El ID del proveedor es requerido.');
-    if (!razon_social || razon_social.trim() === '') throw new Error('La razón social es requerida.');
+    if (!razon_social || razon_social.trim() === '') {
+      throw new Error('La razón social es requerida.');
+    }
+
+    const limpios = validarDatosProveedor({ telefono, cuit });
+
+    if (limpios.cuit) {
+      const [existing] = await query(
+        'SELECT id FROM proveedores WHERE cuit = ? AND id != ? AND deleted_at IS NULL',
+        [limpios.cuit, id]
+      );
+      if (existing.length > 0) {
+        throw new Error(`Ya existe otro proveedor activo con el CUIT/DNI "${limpios.cuit}".`);
+      }
+    }
 
     const [result] = await query(
       'UPDATE proveedores SET razon_social = ?, contacto = ?, telefono = ?, cuit = ?, observaciones = ? WHERE id = ? AND deleted_at IS NULL',
-      [razon_social.trim(), contacto || null, telefono || null, cuit || null, observaciones || null, id]
+      [
+        razon_social.trim(),
+        contacto?.trim() || null,
+        limpios.telefono,
+        limpios.cuit,
+        observaciones?.trim() || null,
+        id,
+      ]
     );
     if (result.affectedRows === 0) throw new Error('Proveedor no encontrado o ya eliminado.');
 

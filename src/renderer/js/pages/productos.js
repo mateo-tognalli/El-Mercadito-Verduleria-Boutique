@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/productos.js
-// CRUD de Productos con barcode scanner y control de roles
+// CRUD de Productos con barcode scanner, generador EAN-13 y validaciones
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -15,6 +15,33 @@ window.Pages.productos = {
     if (val === '' || val === null || val === undefined) return fallback;
     const num = Number(String(val).replace(',', '.'));
     return Number.isFinite(num) ? Math.max(0, Math.round(num * 1000) / 1000) : fallback;
+  },
+
+  generarCodigoEAN13Interno() {
+    let base12 = '200';
+    for (let i = 0; i < 9; i++) {
+      base12 += Math.floor(Math.random() * 10);
+    }
+    let suma = 0;
+    for (let i = 0; i < 12; i++) {
+      const digito = parseInt(base12[i], 10);
+      suma += i % 2 === 0 ? digito : digito * 3;
+    }
+    const digitoVerificador = (10 - (suma % 10)) % 10;
+    return base12 + String(digitoVerificador);
+  },
+
+  async generarCodigoUnico() {
+    for (let intento = 0; intento < 8; intento++) {
+      const candidato = this.generarCodigoEAN13Interno();
+      try {
+        const existente = await window.api.productos.buscarCodigo(candidato);
+        if (!existente) return candidato;
+      } catch {
+        return candidato;
+      }
+    }
+    return this.generarCodigoEAN13Interno();
   },
 
   render() {
@@ -89,7 +116,6 @@ window.Pages.productos = {
   async init() {
     const isAdmin = App.isAdmin();
 
-    // Precargar proveedores para el select del formulario
     try {
       const provRes = await window.api.proveedores.listar({});
       this.proveedoresList = provRes.items || provRes || [];
@@ -99,7 +125,6 @@ window.Pages.productos = {
 
     await this.loadData();
 
-    // Buscar
     let searchTimeout;
     const searchInput = document.getElementById('search-productos');
     searchInput.addEventListener('input', (e) => {
@@ -107,7 +132,6 @@ window.Pages.productos = {
       searchTimeout = setTimeout(() => this.loadData({ ...this.filtros, busqueda: e.target.value }, true), 300);
     });
 
-    // Permitir escaneo directo en la barra de búsqueda de Productos
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.start((code) => {
         searchInput.value = code;
@@ -115,14 +139,12 @@ window.Pages.productos = {
       });
     }
 
-    // Nuevo producto (solo admin)
     if (isAdmin) {
       document.getElementById('btn-nuevo-producto')?.addEventListener('click', () => {
         this.openForm();
       });
     }
 
-    // Filtrar stock crítico
     this._filterStockCritico = false;
     document.getElementById('btn-filter-stock').addEventListener('click', (e) => {
       this._filterStockCritico = !this._filterStockCritico;
@@ -131,7 +153,6 @@ window.Pages.productos = {
       this.loadData({ ...this.filtros, stock_critico: this._filterStockCritico }, true);
     });
 
-    // Delegación de eventos en tabla (solo admin)
     if (isAdmin) {
       document.getElementById('productos-tbody').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-action]');
@@ -267,7 +288,18 @@ window.Pages.productos = {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Código de Barras / SKU</label>
-            <input type="text" id="form-codigo" class="form-input" value="${App.escapeHtml(data.codigo_barras || '')}" placeholder="Escanear o escribir">
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="text" id="form-codigo" class="form-input" value="${App.escapeHtml(data.codigo_barras || '')}" placeholder="Escanear o generar">
+              <button type="button" id="btn-generar-codigo" class="btn btn-secondary btn-sm"
+                      title="Generar código interno EAN-13 aleatorio (13 dígitos)"
+                      style="flex-shrink:0; height:38px; padding:0 10px; display:inline-flex; align-items:center; justify-content:center;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <polyline points="1 20 1 14 7 14"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label class="form-label">Proveedor</label>
@@ -284,21 +316,24 @@ window.Pages.productos = {
         <div class="form-row-3">
           <div class="form-group">
             <label class="form-label">Costo</label>
-            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="0.01" min="0">
+            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="100" min="0" inputmode="decimal">
           </div>
           <div class="form-group">
-            <label class="form-label">Precio de Venta</label>
-            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="0.01" min="0">
+            <label class="form-label">Precio Venta (Final)</label>
+            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="100" min="0" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Alícuota IVA</label>
             <select id="form-iva" class="form-select">
-              <option value="21" ${currentIva === 21 ? 'selected' : ''}>21%</option>
-              <option value="10.5" ${currentIva === 10.5 ? 'selected' : ''}>10.5%</option>
+              <option value="21" ${currentIva === 21 ? 'selected' : ''}>21% (General)</option>
+              <option value="10.5" ${currentIva === 10.5 ? 'selected' : ''}>10.5% (Canasta Básica)</option>
               <option value="0" ${currentIva === 0 ? 'selected' : ''}>0% (Exento)</option>
-              <option value="27" ${currentIva === 27 ? 'selected' : ''}>27%</option>
+              <option value="27" ${currentIva === 27 ? 'selected' : ''}>27% (Servicios)</option>
             </select>
           </div>
+        </div>
+        <div id="form-margen-alerta" style="display:none; margin-bottom:12px; padding:8px 12px; border-radius:8px; font-size:12.5px; font-weight:600; background:rgba(217, 119, 6, 0.12); color:#b45309; border:1px solid rgba(217, 119, 6, 0.3);">
+          ⚠️ Atención: El precio de venta es menor al costo del producto.
         </div>
         <div class="form-row">
           <div class="form-group">
@@ -315,10 +350,17 @@ window.Pages.productos = {
       onSave: async () => {
         const rawStock = document.getElementById('form-stock').value;
         const rawStockMin = document.getElementById('form-stock-min').value;
+        const costoNum = parseFloat(document.getElementById('form-costo').value) || 0;
+        const precioNum = parseFloat(document.getElementById('form-precio').value) || 0;
+
+        if (costoNum < 0 || precioNum < 0) {
+          Toast.warning('Los importes de costo y precio no pueden ser negativos.');
+          return;
+        }
 
         const formData = {
-          codigo_barras: document.getElementById('form-codigo').value,
-          nombre: document.getElementById('form-nombre').value,
+          codigo_barras: document.getElementById('form-codigo').value.trim(),
+          nombre: document.getElementById('form-nombre').value.trim(),
           costo: document.getElementById('form-costo').value,
           precio_venta: document.getElementById('form-precio').value,
           alicuota_iva: document.getElementById('form-iva').value,
@@ -327,7 +369,7 @@ window.Pages.productos = {
           proveedor_id: document.getElementById('form-proveedor').value || null,
         };
 
-        if (!formData.nombre.trim()) {
+        if (!formData.nombre) {
           Toast.warning('El nombre del producto es obligatorio.');
           return;
         }
@@ -349,7 +391,7 @@ window.Pages.productos = {
         }
       },
       onOpen: () => {
-        const bindDecimal = (inputId) => {
+        const bindNoNegativo = (inputId) => {
           const input = document.getElementById(inputId);
           if (!input) return;
           input.addEventListener('keydown', (e) => {
@@ -359,11 +401,46 @@ window.Pages.productos = {
           });
         };
 
-        bindDecimal('form-stock');
-        bindDecimal('form-stock-min');
+        bindNoNegativo('form-costo');
+        bindNoNegativo('form-precio');
+        bindNoNegativo('form-stock');
+        bindNoNegativo('form-stock-min');
 
-        // Al escanear con lector de barras en el campo código, pasar directo al Nombre
+        const costoInput = document.getElementById('form-costo');
+        const precioInput = document.getElementById('form-precio');
+        const alertaEl = document.getElementById('form-margen-alerta');
+
+        const checkMargen = () => {
+          const c = parseFloat(costoInput?.value) || 0;
+          const p = parseFloat(precioInput?.value) || 0;
+          if (alertaEl) {
+            alertaEl.style.display = (c > 0 && p > 0 && p < c) ? 'block' : 'none';
+          }
+        };
+
+        costoInput?.addEventListener('input', checkMargen);
+        precioInput?.addEventListener('input', checkMargen);
+        checkMargen();
+
         const codeInput = document.getElementById('form-codigo');
+        const genBtn = document.getElementById('btn-generar-codigo');
+
+        genBtn?.addEventListener('click', async () => {
+          genBtn.disabled = true;
+          try {
+            const nuevoCodigo = await this.generarCodigoUnico();
+            if (codeInput) {
+              codeInput.value = nuevoCodigo;
+            }
+            const nombreInput = document.getElementById('form-nombre');
+            if (nombreInput && !nombreInput.value.trim()) {
+              nombreInput.focus();
+            }
+          } finally {
+            genBtn.disabled = false;
+          }
+        });
+
         codeInput?.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();

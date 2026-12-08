@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/proveedores.js
-// CRUD de Proveedores con tabla + modal
+// CRUD de Proveedores con validación estricta de teléfono y CUIT
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -8,6 +8,32 @@ window.Pages = window.Pages || {};
 window.Pages.proveedores = {
   pagina: 1,
   limite: 50,
+
+  soloDigitos(valor, maxLen = 20) {
+    return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
+  },
+
+  bindSoloNumeros(inputId, maxLen = 20) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('input', () => {
+      const limpio = this.soloDigitos(input.value, maxLen);
+      if (input.value !== limpio) {
+        input.value = limpio;
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const textoPegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const limpio = this.soloDigitos(textoPegado, maxLen);
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      const combinado = (input.value.slice(0, start) + limpio + input.value.slice(end)).slice(0, maxLen);
+      input.value = combinado;
+    });
+  },
 
   render() {
     return `
@@ -144,6 +170,9 @@ window.Pages.proveedores = {
       }
     }
 
+    const telefonoLimpio = this.soloDigitos(data.telefono, 20);
+    const cuitLimpio = this.soloDigitos(data.cuit, 11);
+
     Modal.open({
       title: id ? 'Editar Proveedor' : 'Nuevo Proveedor',
       body: `
@@ -157,13 +186,15 @@ window.Pages.proveedores = {
             <input type="text" id="form-contacto" class="form-input" value="${App.escapeHtml(data.contacto || '')}" placeholder="Persona de contacto">
           </div>
           <div class="form-group">
-            <label class="form-label">Teléfono</label>
-            <input type="text" id="form-telefono" class="form-input" value="${App.escapeHtml(data.telefono || '')}" placeholder="Ej: 351-1234567">
+            <label class="form-label">Teléfono (solo números)</label>
+            <input type="tel" id="form-telefono" class="form-input" value="${App.escapeHtml(telefonoLimpio)}"
+                   placeholder="Ej: 3815123456" inputmode="numeric" pattern="[0-9]*" maxlength="20">
           </div>
         </div>
         <div class="form-group">
-          <label class="form-label">CUIT</label>
-          <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(data.cuit || '')}" placeholder="Ej: 30-12345678-9">
+          <label class="form-label">CUIT / DNI (sin guiones)</label>
+          <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(cuitLimpio)}"
+                 placeholder="Ej: 30123456789" inputmode="numeric" pattern="[0-9]*" maxlength="11">
         </div>
         <div class="form-group">
           <label class="form-label">Observaciones</label>
@@ -172,16 +203,27 @@ window.Pages.proveedores = {
       `,
       saveText: id ? 'Actualizar' : 'Crear Proveedor',
       onSave: async () => {
+        const telefonoVal = this.soloDigitos(document.getElementById('form-telefono').value, 20);
+        const cuitVal = this.soloDigitos(document.getElementById('form-cuit').value, 11);
+
         const formData = {
-          razon_social: document.getElementById('form-razon').value,
-          contacto: document.getElementById('form-contacto').value,
-          telefono: document.getElementById('form-telefono').value,
-          cuit: document.getElementById('form-cuit').value,
-          observaciones: document.getElementById('form-obs').value,
+          razon_social: document.getElementById('form-razon').value.trim(),
+          contacto: document.getElementById('form-contacto').value.trim(),
+          telefono: telefonoVal,
+          cuit: cuitVal,
+          observaciones: document.getElementById('form-obs').value.trim(),
         };
 
-        if (!formData.razon_social.trim()) {
+        if (!formData.razon_social) {
           Toast.warning('La razón social es obligatoria.');
+          return;
+        }
+        if (formData.telefono && (formData.telefono.length < 6 || formData.telefono.length > 20)) {
+          Toast.warning('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+          return;
+        }
+        if (formData.cuit && (formData.cuit.length < 7 || formData.cuit.length > 11)) {
+          Toast.warning('El CUIT/DNI debe tener entre 7 y 11 dígitos sin guiones.');
           return;
         }
 
@@ -201,7 +243,11 @@ window.Pages.proveedores = {
           Modal.setLoading(false);
         }
       },
-      onOpen: () => document.getElementById('form-razon').focus(),
+      onOpen: () => {
+        this.bindSoloNumeros('form-telefono', 20);
+        this.bindSoloNumeros('form-cuit', 11);
+        document.getElementById('form-razon')?.focus();
+      },
     });
   },
 

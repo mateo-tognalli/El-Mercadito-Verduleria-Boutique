@@ -2,6 +2,29 @@ const { ipcMain } = require('electron');
 const { query, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
 
+function normalizarSoloDigitos(valor) {
+  if (valor === null || valor === undefined) return '';
+  return String(valor).replace(/\D/g, '');
+}
+
+function validarDatosCliente({ telefono, cuit_dni }) {
+  const telLimpio = normalizarSoloDigitos(telefono);
+  const cuitLimpio = normalizarSoloDigitos(cuit_dni);
+
+  if (telLimpio && (telLimpio.length < 6 || telLimpio.length > 20)) {
+    throw new Error('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+  }
+
+  if (cuitLimpio && (cuitLimpio.length < 7 || cuitLimpio.length > 11)) {
+    throw new Error('El CUIT/DNI debe contener entre 7 y 11 dígitos numéricos.');
+  }
+
+  return {
+    telefono: telLimpio || null,
+    cuit_dni: cuitLimpio || null,
+  };
+}
+
 function registerClientesHandlers() {
   ipcMain.handle('clientes:listar', async (_event, filtros = {}) => {
     const params = [];
@@ -39,9 +62,11 @@ function registerClientesHandlers() {
     const { nombre, telefono, direccion, cuit_dni } = data;
     if (!nombre || nombre.trim() === '') throw new Error('El nombre del cliente es requerido.');
 
+    const limpios = validarDatosCliente({ telefono, cuit_dni });
+
     const [result] = await query(
       'INSERT INTO clientes (nombre, telefono, direccion, cuit_dni) VALUES (?, ?, ?, ?)',
-      [nombre.trim(), telefono || null, direccion || null, cuit_dni || null]
+      [nombre.trim(), limpios.telefono, direccion?.trim() || null, limpios.cuit_dni]
     );
     cluster.notifyDataMutated('clientes');
     return { id: result.insertId, success: true };
@@ -52,9 +77,11 @@ function registerClientesHandlers() {
     if (!id) throw new Error('El ID del cliente es requerido.');
     if (!nombre || nombre.trim() === '') throw new Error('El nombre es requerido.');
 
+    const limpios = validarDatosCliente({ telefono, cuit_dni });
+
     const [result] = await query(
       'UPDATE clientes SET nombre = ?, telefono = ?, direccion = ?, cuit_dni = ? WHERE id = ? AND deleted_at IS NULL',
-      [nombre.trim(), telefono || null, direccion || null, cuit_dni || null, id]
+      [nombre.trim(), limpios.telefono, direccion?.trim() || null, limpios.cuit_dni, id]
     );
     if (result.affectedRows === 0) throw new Error('Cliente no encontrado o ya eliminado.');
 

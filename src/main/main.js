@@ -27,16 +27,16 @@ if (!gotTheLock) {
 }
 
 function createWindow() {
-  // Eliminar barra superior nativa (File, Edit, View, Window, Help)
   Menu.setApplicationMenu(null);
 
   const isDev = !app.isPackaged;
 
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 760,
+    width: 1366,
+    height: 768,
     minWidth: 1024,
     minHeight: 650,
+    show: false,
     autoHideMenuBar: true,
     title: 'El Mercadito — Sistema de Ventas',
     icon: path.join(__dirname, '..', 'renderer', 'assets', 'logo.png'),
@@ -51,7 +51,12 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
-  // Bloquear atajos de Herramientas de Desarrollador en el sistema instalado
+  // Abrir siempre maximizada ocupando toda la pantalla útil
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.maximize();
+    mainWindow.show();
+  });
+
   if (!isDev) {
     mainWindow.webContents.on('before-input-event', (event, input) => {
       const key = String(input.key || '').toUpperCase();
@@ -64,7 +69,6 @@ function createWindow() {
     });
   }
 
-  // Bloquear navegación externa o apertura de ventanas no controladas
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file://')) {
@@ -82,20 +86,16 @@ function createWindow() {
 app.whenReady().then(async () => {
   if (!gotTheLock) return;
   try {
-    // 1. Iniciar clúster LAN (levanta MySQL local, descubre o asume Master y replica)
     await cluster.start(bootstrapDatabase);
 
-    // 2. Inicializar pool de conexiones apuntando al Master activo
     initPool();
     const dbOk = await testConnection();
     if (!dbOk) {
       throw new Error('No se pudo establecer conexión con el servidor de base de datos.');
     }
 
-    // 3. Registrar todos los handlers IPC
     registerAllHandlers();
 
-    // 4. Reenviar eventos de clúster y sincronización en tiempo real al Renderer
     cluster.on('master-changed', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('cluster:estado-actualizado', cluster.getClusterStatus());

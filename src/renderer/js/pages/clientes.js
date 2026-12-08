@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/clientes.js
-// CRUD de Clientes con tabla + modal y control de roles
+// CRUD de Clientes con validación estricta de teléfono y CUIT/DNI
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -8,6 +8,32 @@ window.Pages = window.Pages || {};
 window.Pages.clientes = {
   pagina: 1,
   limite: 50,
+
+  soloDigitos(valor, maxLen = 20) {
+    return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
+  },
+
+  bindSoloNumeros(inputId, maxLen = 20) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('input', () => {
+      const limpio = this.soloDigitos(input.value, maxLen);
+      if (input.value !== limpio) {
+        input.value = limpio;
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const textoPegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const limpio = this.soloDigitos(textoPegado, maxLen);
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      const combinado = (input.value.slice(0, start) + limpio + input.value.slice(end)).slice(0, maxLen);
+      input.value = combinado;
+    });
+  },
 
   render() {
     return `
@@ -63,19 +89,16 @@ window.Pages.clientes = {
   async init() {
     await this.loadData();
 
-    // Buscar
     let searchTimeout;
     document.getElementById('search-clientes').addEventListener('input', (e) => {
       clearTimeout(searchTimeout);
       searchTimeout = setTimeout(() => this.loadData(e.target.value, true), 300);
     });
 
-    // Nuevo
     document.getElementById('btn-nuevo-cliente').addEventListener('click', () => {
       this.openForm();
     });
 
-    // Delegación de eventos en tabla
     document.getElementById('clientes-tbody').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
@@ -151,6 +174,9 @@ window.Pages.clientes = {
       }
     }
 
+    const telefonoLimpio = this.soloDigitos(data.telefono, 20);
+    const cuitLimpio = this.soloDigitos(data.cuit_dni, 11);
+
     Modal.open({
       title: id ? 'Editar Cliente' : 'Nuevo Cliente',
       body: `
@@ -160,12 +186,14 @@ window.Pages.clientes = {
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label class="form-label">Teléfono</label>
-            <input type="text" id="form-telefono" class="form-input" value="${App.escapeHtml(data.telefono || '')}" placeholder="Ej: 351-1234567">
+            <label class="form-label">Teléfono (solo números)</label>
+            <input type="tel" id="form-telefono" class="form-input" value="${App.escapeHtml(telefonoLimpio)}"
+                   placeholder="Ej: 3815123456" inputmode="numeric" pattern="[0-9]*" maxlength="20">
           </div>
           <div class="form-group">
-            <label class="form-label">CUIT / DNI</label>
-            <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(data.cuit_dni || '')}" placeholder="Ej: 20-12345678-9">
+            <label class="form-label">CUIT / DNI (sin guiones)</label>
+            <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(cuitLimpio)}"
+                   placeholder="Ej: 20123456789" inputmode="numeric" pattern="[0-9]*" maxlength="11">
           </div>
         </div>
         <div class="form-group">
@@ -175,15 +203,26 @@ window.Pages.clientes = {
       `,
       saveText: id ? 'Actualizar' : 'Crear Cliente',
       onSave: async () => {
+        const telefonoVal = this.soloDigitos(document.getElementById('form-telefono').value, 20);
+        const cuitVal = this.soloDigitos(document.getElementById('form-cuit').value, 11);
+
         const formData = {
-          nombre: document.getElementById('form-nombre').value,
-          telefono: document.getElementById('form-telefono').value,
-          cuit_dni: document.getElementById('form-cuit').value,
-          direccion: document.getElementById('form-direccion').value,
+          nombre: document.getElementById('form-nombre').value.trim(),
+          telefono: telefonoVal,
+          cuit_dni: cuitVal,
+          direccion: document.getElementById('form-direccion').value.trim(),
         };
 
-        if (!formData.nombre.trim()) {
+        if (!formData.nombre) {
           Toast.warning('El nombre es obligatorio.');
+          return;
+        }
+        if (formData.telefono && (formData.telefono.length < 6 || formData.telefono.length > 20)) {
+          Toast.warning('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+          return;
+        }
+        if (formData.cuit_dni && (formData.cuit_dni.length < 7 || formData.cuit_dni.length > 11)) {
+          Toast.warning('El DNI/CUIT debe tener entre 7 y 11 dígitos sin guiones.');
           return;
         }
 
@@ -203,7 +242,11 @@ window.Pages.clientes = {
           Modal.setLoading(false);
         }
       },
-      onOpen: () => document.getElementById('form-nombre').focus(),
+      onOpen: () => {
+        this.bindSoloNumeros('form-telefono', 20);
+        this.bindSoloNumeros('form-cuit', 11);
+        document.getElementById('form-nombre')?.focus();
+      },
     });
   },
 

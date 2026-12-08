@@ -176,12 +176,9 @@ window.Pages['nueva-venta'] = {
         e.stopPropagation();
         if (typeof BarcodeScanner !== 'undefined') BarcodeScanner._buffer = '';
         const rawCode = searchInput.value.trim();
-        const code = rawCode.toLowerCase();
-        if (!code) return;
+        if (!rawCode) return;
 
-        const producto = this.allProductos.find(
-          (p) => (p.codigo_barras || '').trim().toLowerCase() === code
-        );
+        const producto = this.buscarProductoPorCodigo(rawCode);
         if (producto) {
           const agregado = this.addToCart(producto);
           searchInput.value = '';
@@ -242,10 +239,7 @@ window.Pages['nueva-venta'] = {
 
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.start((code) => {
-        const normalized = code.trim().toLowerCase();
-        const producto = this.allProductos.find(
-          (p) => (p.codigo_barras || '').trim().toLowerCase() === normalized
-        );
+        const producto = this.buscarProductoPorCodigo(code);
         if (producto) {
           const agregado = this.addToCart(producto);
           if (agregado) {
@@ -276,6 +270,27 @@ window.Pages['nueva-venta'] = {
     document.getElementById('btn-cobrar').addEventListener('click', () => this.confirmarVenta());
 
     searchInput?.focus();
+  },
+
+  buscarProductoPorCodigo(rawCode) {
+    const code = String(rawCode || '').trim().toLowerCase();
+    if (!code) return null;
+
+    // 1. Coincidencia exacta
+    let prod = this.allProductos.find(
+      (p) => (p.codigo_barras || '').trim().toLowerCase() === code
+    );
+    if (prod) return prod;
+
+    // 2. Compatibilidad UPC-A (12 dígitos) vs EAN-13 con cero inicial (13 dígitos)
+    if (/^\d{12,13}$/.test(code)) {
+      const sinCeroInicial = code.replace(/^0+/, '');
+      prod = this.allProductos.find((p) => {
+        const dbCode = (p.codigo_barras || '').trim();
+        return /^\d{12,13}$/.test(dbCode) && dbCode.replace(/^0+/, '') === sinCeroInicial;
+      });
+    }
+    return prod || null;
   },
 
   async refreshProductosSilencioso() {

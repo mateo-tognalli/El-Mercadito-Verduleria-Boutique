@@ -261,7 +261,7 @@ window.Pages.configuracion = {
           <label class="form-label">Nombre Completo *</label>
           <input type="text" id="usr-nombre" class="form-input" value="${App.escapeHtml(data.nombre_completo)}" placeholder="Ej: Juan Pérez">
         </div>
-        <div class="form-row">
+        <div class="form-row" style="align-items:end;">
           <div class="form-group">
             <label class="form-label">Usuario de Ingreso *</label>
             <input type="text" id="usr-username" class="form-input" value="${App.escapeHtml(data.username)}" placeholder="Ej: caja1" autocomplete="off">
@@ -274,10 +274,10 @@ window.Pages.configuracion = {
             </select>
           </div>
         </div>
-        <div class="form-row">
+        <div class="form-row" style="align-items:end;">
           <div class="form-group">
-            <label class="form-label">${existing ? 'Nueva Contraseña (dejar vacío para no cambiar)' : 'Contraseña *'}</label>
-            <input type="password" id="usr-password" class="form-input" placeholder="Mínimo 4 caracteres" autocomplete="new-password">
+            <label class="form-label">${existing ? 'Nueva Contraseña (opcional)' : 'Contraseña *'}</label>
+            <input type="password" id="usr-password" class="form-input" placeholder="${existing ? 'Dejar vacío para no cambiar' : 'Mínimo 4 caracteres'}" autocomplete="new-password">
           </div>
           <div class="form-group">
             <label class="form-label">Estado</label>

@@ -1,11 +1,15 @@
 // ============================================================
 // src/renderer/js/pages/dashboard.js
-// Dashboard con métricas, alertas de seguridad, top productos y stock crítico
+// Dashboard con métricas, alertas de seguridad, top productos y stock crítico paginado (5 por página)
 // ============================================================
 
 window.Pages = window.Pages || {};
 
 window.Pages.dashboard = {
+  stockCriticoItems: [],
+  stockCriticoPagina: 1,
+  stockCriticoLimite: 5,
+
   render() {
     return `
       <div class="page-container">
@@ -75,13 +79,13 @@ window.Pages.dashboard = {
             </div>
           </div>
 
-          <!-- Stock crítico -->
-          <div class="card">
+          <!-- Stock crítico paginado de a 5 -->
+          <div class="card" style="display:flex; flex-direction:column;">
             <div class="card-header">
               <span class="card-title">⚠️ Stock Crítico</span>
               <span class="badge badge-danger" id="stock-critico-count">0</span>
             </div>
-            <div class="card-body" style="padding: 0;" id="stock-critico-list">
+            <div class="card-body" style="padding: 0; flex:1; display:flex; flex-direction:column; justify-content:space-between;" id="stock-critico-list">
               <div class="table-empty"><p>Cargando...</p></div>
             </div>
           </div>
@@ -120,7 +124,95 @@ window.Pages.dashboard = {
     });
   },
 
+  renderStockCritico() {
+    const stockList = document.getElementById('stock-critico-list');
+    const countBadge = document.getElementById('stock-critico-count');
+    if (!stockList) return;
+
+    const total = this.stockCriticoItems.length;
+    if (countBadge) countBadge.textContent = total;
+
+    if (total === 0) {
+      stockList.innerHTML = `
+        <div class="table-empty" style="padding: 32px;">
+          <p class="text-success">✓ Todos los productos tienen stock suficiente</p>
+        </div>`;
+      return;
+    }
+
+    const limite = this.stockCriticoLimite;
+    const totalPaginas = Math.max(1, Math.ceil(total / limite));
+    if (this.stockCriticoPagina > totalPaginas) this.stockCriticoPagina = totalPaginas;
+    if (this.stockCriticoPagina < 1) this.stockCriticoPagina = 1;
+
+    const inicio = (this.stockCriticoPagina - 1) * limite;
+    const fin = Math.min(inicio + limite, total);
+    const paginaItems = this.stockCriticoItems.slice(inicio, fin);
+
+    const itemsHTML = paginaItems.map(p => {
+      const isCritical = parseFloat(p.stock) <= 0;
+      return `
+        <div class="alert-item">
+          <div class="alert-icon ${isCritical ? 'danger' : 'warning'}">
+            ${isCritical ? '🔴' : '🟡'}
+          </div>
+          <div class="alert-info">
+            <div class="alert-title">${App.escapeHtml(p.nombre)}</div>
+            <div class="alert-desc">
+              Stock: <strong class="${isCritical ? 'text-danger' : 'text-muted'}">${App.formatQty(p.stock)}</strong>
+              / Mín: ${App.formatQty(p.stock_minimo)}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const paginationHTML = totalPaginas > 1
+      ? `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px; border-top:1px solid var(--border); background:var(--bg); border-radius:0 0 12px 12px;">
+          <span class="text-muted" style="font-size:12px;">Mostrando ${inicio + 1}–${fin} de ${total}</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-prev"
+                    ${this.stockCriticoPagina <= 1 ? 'disabled' : ''}
+                    style="padding:4px 10px; font-size:12px;">
+              ‹ Anterior
+            </button>
+            <span style="font-size:12px; font-weight:700; padding:3px 9px; border-radius:6px; background:var(--surface, #fff); border:1px solid var(--border); color:var(--text);">
+              ${this.stockCriticoPagina} / ${totalPaginas}
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-next"
+                    ${this.stockCriticoPagina >= totalPaginas ? 'disabled' : ''}
+                    style="padding:4px 10px; font-size:12px;">
+              Siguiente ›
+            </button>
+          </div>
+        </div>
+      `
+      : '';
+
+    stockList.innerHTML = `
+      <div>${itemsHTML}</div>
+      ${paginationHTML}
+    `;
+
+    document.getElementById('stock-critico-prev')?.addEventListener('click', () => {
+      if (this.stockCriticoPagina > 1) {
+        this.stockCriticoPagina--;
+        this.renderStockCritico();
+      }
+    });
+
+    document.getElementById('stock-critico-next')?.addEventListener('click', () => {
+      if (this.stockCriticoPagina < totalPaginas) {
+        this.stockCriticoPagina++;
+        this.renderStockCritico();
+      }
+    });
+  },
+
   async init() {
+    this.stockCriticoPagina = 1;
+
     try {
       const [ingresosDia, ingresosMes, topProductos, stockCritico, claveMaestra] = await Promise.all([
         window.api.reportes.ingresosDia(),
@@ -175,34 +267,9 @@ window.Pages.dashboard = {
         `).join('');
       }
 
-      // Stock crítico
-      const stockList = document.getElementById('stock-critico-list');
-      document.getElementById('stock-critico-count').textContent = stockCritico.length;
-
-      if (stockCritico.length === 0) {
-        stockList.innerHTML = `
-          <div class="table-empty" style="padding: 32px;">
-            <p class="text-success">✓ Todos los productos tienen stock suficiente</p>
-          </div>`;
-      } else {
-        stockList.innerHTML = stockCritico.slice(0, 8).map(p => {
-          const isCritical = parseFloat(p.stock) <= 0;
-          return `
-            <div class="alert-item">
-              <div class="alert-icon ${isCritical ? 'danger' : 'warning'}">
-                ${isCritical ? '🔴' : '🟡'}
-              </div>
-              <div class="alert-info">
-                <div class="alert-title">${App.escapeHtml(p.nombre)}</div>
-                <div class="alert-desc">
-                  Stock: <strong class="${isCritical ? 'text-danger' : 'text-muted'}">${App.formatQty(p.stock)}</strong>
-                  / Mín: ${App.formatQty(p.stock_minimo)}
-                </div>
-              </div>
-            </div>
-          `;
-        }).join('');
-      }
+      // Stock crítico (paginado de a 5)
+      this.stockCriticoItems = Array.isArray(stockCritico) ? stockCritico : [];
+      this.renderStockCritico();
     } catch (error) {
       Toast.error('Error al cargar el dashboard: ' + error.message);
     }
