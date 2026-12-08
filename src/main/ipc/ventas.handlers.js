@@ -195,12 +195,12 @@ function registerVentasHandlers() {
           });
         }
 
+        // Cálculo directo de interés y descuento sobre el SubTotal
         const intPct = normalizarPorcentaje(interes_pct);
         const descPct = normalizarPorcentaje(descuento_pct);
         const interesAmount = redondearMoneda(subtotalCalculado * (intPct / 100));
-        const totalConInteres = redondearMoneda(subtotalCalculado + interesAmount);
-        const descuentoAmount = redondearMoneda(totalConInteres * (descPct / 100));
-        const totalFinal = redondearMoneda(Math.max(0, totalConInteres - descuentoAmount));
+        const descuentoAmount = redondearMoneda(subtotalCalculado * (descPct / 100));
+        const totalFinal = redondearMoneda(Math.max(0, subtotalCalculado + interesAmount - descuentoAmount));
 
         const [ventaRes] = await conn.query(
           `INSERT INTO ventas
@@ -300,8 +300,8 @@ function registerVentasHandlers() {
     const interesPct = normalizarPorcentaje(venta.interes_pct);
     const descuentoPct = normalizarPorcentaje(venta.descuento_pct);
     const interesAmount = redondearMoneda(subtotal * (interesPct / 100));
+    const descuentoAmount = redondearMoneda(subtotal * (descuentoPct / 100));
     const totalConInteres = redondearMoneda(subtotal + interesAmount);
-    const descuentoAmount = redondearMoneda(totalConInteres * (descuentoPct / 100));
     const totalFinal = redondearMoneda(venta.total);
 
     const fechaObj = new Date(venta.fecha);

@@ -169,23 +169,20 @@ window.Pages.dashboard = {
 
     const paginationHTML = totalPaginas > 1
       ? `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px; border-top:1px solid #cbd5e1; background:var(--bg); margin-top:auto; flex-shrink:0;">
-          <span class="text-muted" style="font-size:12px;">Mostrando ${inicio + 1}–${fin} de ${total}</span>
-          <div style="display:flex; align-items:center; gap:6px;">
-            <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-prev"
-                    ${this.stockCriticoPagina <= 1 ? 'disabled' : ''}
-                    style="padding:4px 10px; font-size:12px;">
-              ‹ Anterior
-            </button>
-            <span style="font-size:12px; font-weight:700; padding:3px 9px; border-radius:6px; background:var(--surface, #fff); border:1px solid #cbd5e1; color:var(--text);">
-              ${this.stockCriticoPagina} / ${totalPaginas}
-            </span>
-            <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-next"
-                    ${this.stockCriticoPagina >= totalPaginas ? 'disabled' : ''}
-                    style="padding:4px 10px; font-size:12px;">
-              Siguiente ›
-            </button>
-          </div>
+        <div style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px 16px; border-top:1px solid #cbd5e1; background:var(--bg); margin-top:auto; flex-shrink:0;">
+          <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-prev"
+                  ${this.stockCriticoPagina <= 1 ? 'disabled' : ''}
+                  style="padding:4px 12px; font-size:12px;">
+            ‹ Anterior
+          </button>
+          <span style="font-size:12px; font-weight:700; padding:4px 11px; border-radius:6px; background:var(--surface, #fff); border:1px solid #cbd5e1; color:var(--text);">
+            ${this.stockCriticoPagina} / ${totalPaginas}
+          </span>
+          <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-next"
+                  ${this.stockCriticoPagina >= totalPaginas ? 'disabled' : ''}
+                  style="padding:4px 12px; font-size:12px;">
+            Siguiente ›
+          </button>
         </div>
       `
       : '';

@@ -56,10 +56,22 @@ window.Pages['nueva-venta'] = {
         .pos-cart-item:last-child {
           border-bottom: none !important;
         }
-        .modal-venta-table th,
-        .modal-venta-table td {
+        .modal-venta-table th {
           border-bottom: 1px solid #cbd5e1 !important;
-          padding: 8px 6px !important;
+          padding: 9px 10px !important;
+          font-size: 11.5px !important;
+          letter-spacing: 0.04em;
+        }
+        .modal-venta-table td {
+          border-bottom: 1px solid #e2e8f0 !important;
+          padding: 9px 10px !important;
+          font-size: 13.5px !important;
+        }
+        .modal-venta-table tbody tr:last-child td {
+          border-bottom: none !important;
+        }
+        .modal-overlay .modal.modal-lg {
+          max-height: 92vh !important;
         }
       </style>
       <div class="page-container" style="padding-bottom:8px;">
@@ -399,23 +411,20 @@ window.Pages['nueva-venta'] = {
     if (pagContainer) {
       if (totalPaginas > 1) {
         pagContainer.innerHTML = `
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 14px; border-top:1px solid #cbd5e1; background:var(--bg); flex-shrink:0;">
-            <span class="text-muted" style="font-size:12px;">Mostrando ${inicio + 1}–${fin} de ${total}</span>
-            <div style="display:flex; align-items:center; gap:6px;">
-              <button type="button" class="btn btn-secondary btn-sm" id="pos-prod-prev"
-                      ${this.productosPagina <= 1 ? 'disabled' : ''}
-                      style="padding:4px 10px; font-size:12px;">
-                ‹ Anterior
-              </button>
-              <span style="font-size:12px; font-weight:700; padding:3px 9px; border-radius:6px; background:var(--surface, #fff); border:1px solid #cbd5e1; color:var(--text);">
-                ${this.productosPagina} / ${totalPaginas}
-              </span>
-              <button type="button" class="btn btn-secondary btn-sm" id="pos-prod-next"
-                      ${this.productosPagina >= totalPaginas ? 'disabled' : ''}
-                      style="padding:4px 10px; font-size:12px;">
-                Siguiente ›
-              </button>
-            </div>
+          <div style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px 14px; border-top:1px solid #cbd5e1; background:var(--bg); flex-shrink:0;">
+            <button type="button" class="btn btn-secondary btn-sm" id="pos-prod-prev"
+                    ${this.productosPagina <= 1 ? 'disabled' : ''}
+                    style="padding:4px 12px; font-size:12px;">
+              ‹ Anterior
+            </button>
+            <span style="font-size:12px; font-weight:700; padding:4px 11px; border-radius:6px; background:var(--surface, #fff); border:1px solid #cbd5e1; color:var(--text);">
+              ${this.productosPagina} / ${totalPaginas}
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm" id="pos-prod-next"
+                    ${this.productosPagina >= totalPaginas ? 'disabled' : ''}
+                    style="padding:4px 12px; font-size:12px;">
+              Siguiente ›
+            </button>
           </div>
         `;
 
@@ -435,11 +444,7 @@ window.Pages['nueva-venta'] = {
           }
         });
       } else {
-        pagContainer.innerHTML = `
-          <div style="padding:8px 14px; border-top:1px solid #cbd5e1; background:var(--bg); font-size:12px; color:var(--text-muted); text-align:right;">
-            ${total} producto(s) disponible(s)
-          </div>
-        `;
+        pagContainer.innerHTML = '';
       }
     }
   },
@@ -550,10 +555,11 @@ window.Pages['nueva-venta'] = {
     const interesPct = Math.max(0, Math.min(100, Number(this.interesPct) || 0));
     const descuentoPct = Math.max(0, Math.min(100, Number(this.descuentoPct) || 0));
 
+    // Cálculo directo de interés y descuento sobre el SubTotal
     const interesAmount = this.redondearMoneda(subtotal * (interesPct / 100));
+    const descuentoAmount = this.redondearMoneda(subtotal * (descuentoPct / 100));
     const totalConInteres = this.redondearMoneda(subtotal + interesAmount);
-    const descuentoAmount = this.redondearMoneda(totalConInteres * (descuentoPct / 100));
-    const totalFinal = this.redondearMoneda(Math.max(0, totalConInteres - descuentoAmount));
+    const totalFinal = this.redondearMoneda(Math.max(0, subtotal + interesAmount - descuentoAmount));
 
     return {
       subtotal,
@@ -641,25 +647,30 @@ window.Pages['nueva-venta'] = {
       .join('');
 
     const itemsTableHTML = `
-      <div style="max-height:190px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:8px; margin-bottom:14px;">
+      <div style="max-height:265px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:10px; margin-bottom:16px; background:var(--surface, #fff);">
         <table class="modal-venta-table" style="width:100%; border-collapse:collapse;">
-          <thead style="background:var(--bg); position:sticky; top:0;">
+          <thead style="background:var(--bg); position:sticky; top:0; z-index:1;">
             <tr>
-              <th style="text-align:left;">Producto</th>
-              <th style="text-align:right;">Cant.</th>
-              <th style="text-align:right;">Precio</th>
-              <th style="text-align:right;">Subtotal</th>
+              <th style="text-align:left; width:56%;">PRODUCTO</th>
+              <th style="text-align:left; width:20%;">CANTIDAD</th>
+              <th style="text-align:right; width:24%;">IMPORTE</th>
             </tr>
           </thead>
           <tbody>
             ${this.cart
         .map((item) => {
-          const sub = this.redondearMoneda(item.cantidad * item.precio_unitario);
+          const importe = this.redondearMoneda(item.cantidad * item.precio_unitario);
+          const detalleUnitario =
+            item.cantidad !== 1
+              ? `<div class="text-muted" style="font-size:11.5px; font-weight:400;">${App.formatQty(item.cantidad)} × ${App.formatCurrency(item.precio_unitario)}</div>`
+              : '';
           return `<tr>
-                  <td style="font-weight:600;">${App.escapeHtml(item.nombre)}</td>
-                  <td style="text-align:right;">${App.formatQty(item.cantidad)}</td>
-                  <td style="text-align:right;">${App.formatCurrency(item.precio_unitario)}</td>
-                  <td style="text-align:right; font-weight:700;">${App.formatCurrency(sub)}</td>
+                  <td style="font-weight:600; text-align:left;">${App.escapeHtml(item.nombre)}</td>
+                  <td style="text-align:left; font-weight:600;">${App.formatQty(item.cantidad)}</td>
+                  <td style="text-align:right; font-weight:700;">
+                    ${App.formatCurrency(importe)}
+                    ${detalleUnitario}
+                  </td>
                 </tr>`;
         })
         .join('')}
@@ -671,86 +682,87 @@ window.Pages['nueva-venta'] = {
       title: `Confirmar Venta (${this.cart.length} producto${this.cart.length === 1 ? '' : 's'})`,
       size: 'lg',
       body: `
-        ${itemsTableHTML}
+        <div style="display:flex; flex-direction:column; gap:2px; padding:2px 0;">
+          ${itemsTableHTML}
 
-        <!-- Medio de pago + Interés y Descuento + Desglose en vivo -->
-        <div style="display:grid; grid-template-columns:1.15fr 1fr; gap:14px; margin-bottom:14px;">
-          <div style="background:var(--bg); padding:12px; border-radius:10px; border:1px solid #cbd5e1; display:flex; flex-direction:column; gap:10px;">
-            <div>
-              <label class="form-label" style="margin-bottom:6px; display:block;">Medio de Pago *</label>
-              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                <button type="button" class="pos-payment-btn selected" data-modal-method="Efectivo" id="modal-pay-efectivo" style="padding:10px 8px; font-weight:700;">
-                  💵 Efectivo
-                </button>
-                <button type="button" class="pos-payment-btn" data-modal-method="Transferencia" id="modal-pay-transferencia" style="padding:10px 8px; font-weight:700;">
-                  📱 Transferencia
-                </button>
+          <!-- Bloque 1: Pago, Ajustes y Totales -->
+          <div style="display:grid; grid-template-columns:1.15fr 1fr; gap:16px; padding:14px 16px; border-radius:10px; border:1px solid #cbd5e1; background:var(--bg); margin-bottom:14px;">
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div>
+                <label class="form-label" style="margin-bottom:6px; display:block;">Medio de Pago</label>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                  <button type="button" class="pos-payment-btn selected" data-modal-method="Efectivo" id="modal-pay-efectivo" style="padding:10px 8px; font-weight:700;">
+                    💵 Efectivo
+                  </button>
+                  <button type="button" class="pos-payment-btn" data-modal-method="Transferencia" id="modal-pay-transferencia" style="padding:10px 8px; font-weight:700;">
+                    📱 Transferencia
+                  </button>
+                </div>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">Interés (%)</label>
+                  <input type="number" id="modal-interes" class="form-input" value="0" min="0" max="100" step="1" inputmode="decimal">
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">Descuento (%)</label>
+                  <input type="number" id="modal-descuento" class="form-input" value="0" min="0" max="100" step="1" inputmode="decimal">
+                </div>
               </div>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+
+            <div style="display:flex; flex-direction:column; justify-content:space-between; padding-left:14px; border-left:1px solid #cbd5e1;">
+              <div style="display:flex; flex-direction:column; gap:7px; font-size:13.5px;">
+                <div style="display:flex; justify-content:space-between;">
+                  <span class="text-muted">SubTotal</span>
+                  <span id="modal-tot-subtotal" style="font-weight:700;">${App.formatCurrency(subtotal)}</span>
+                </div>
+                <div style="display:flex; justify-content:space-between;">
+                  <span class="text-muted">Interés (<span id="modal-lbl-int">0</span>%)</span>
+                  <span id="modal-tot-interes" style="font-weight:600;">$ 0,00</span>
+                </div>
+                <div style="display:flex; justify-content:space-between;">
+                  <span class="text-muted">Descuento (<span id="modal-lbl-desc">0</span>%)</span>
+                  <span id="modal-tot-descuento" style="font-weight:600;">- $ 0,00</span>
+                </div>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; border-top:1.5px solid #94a3b8; padding-top:10px; margin-top:10px;">
+                <span style="font-size:15px; font-weight:800;">TOTAL A COBRAR</span>
+                <span id="modal-tot-final" style="font-size:21px; font-weight:800; color:var(--primary, #1a6b3c);">${App.formatCurrency(totalFinal)}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bloque 2: Cliente y Facturación ARCA -->
+          <div style="padding:14px 16px; border-radius:10px; border:1px solid #cbd5e1; background:var(--bg); display:flex; flex-direction:column; gap:12px;">
+            <div style="display:grid; grid-template-columns:1.2fr 0.8fr 1fr; gap:10px;">
               <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">Interés (%)</label>
-                <input type="number" id="modal-interes" class="form-input" value="0" min="0" max="100" step="0.5" inputmode="decimal">
+                <label class="form-label">Cliente (Opcional)</label>
+                <select id="modal-cliente-id" class="form-select">
+                  <option value="">Consumidor Final</option>
+                  ${clientesOptions}
+                </select>
               </div>
               <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">Descuento (%)</label>
-                <input type="number" id="modal-descuento" class="form-input" value="0" min="0" max="100" step="0.5" inputmode="decimal">
+                <label class="form-label">CUIT / DNI (ARCA)</label>
+                <input type="text" id="modal-doc-nro" class="form-input" placeholder="0 = Cons. Final" inputmode="numeric" maxlength="11">
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">Condición IVA</label>
+                <select id="modal-condicion-iva" class="form-select">
+                  <option value="5">Consumidor Final (5)</option>
+                  <option value="6">Monotributo (6)</option>
+                  <option value="1">Resp. Inscripto (1)</option>
+                  <option value="4">Sujeto Exento (4)</option>
+                  <option value="13">Monotrib. Social (13)</option>
+                </select>
               </div>
             </div>
-          </div>
-
-          <!-- Desglose de importes -->
-          <div style="background:var(--bg); padding:12px 14px; border-radius:10px; border:1px solid #cbd5e1; display:flex; flex-direction:column; justify-content:space-between;">
-            <div style="display:flex; flex-direction:column; gap:6px; font-size:13.5px;">
-              <div style="display:flex; justify-content:space-between;">
-                <span class="text-muted">SubTotal</span>
-                <span id="modal-tot-subtotal" style="font-weight:700;">${App.formatCurrency(subtotal)}</span>
-              </div>
-              <div style="display:flex; justify-content:space-between;">
-                <span class="text-muted">Interés (<span id="modal-lbl-int">0</span>%)</span>
-                <span id="modal-tot-interes" style="font-weight:600;">$ 0,00</span>
-              </div>
-              <div style="display:flex; justify-content:space-between;">
-                <span class="text-muted">Descuento (<span id="modal-lbl-desc">0</span>%)</span>
-                <span id="modal-tot-descuento" style="font-weight:600;">- $ 0,00</span>
-              </div>
+            <div style="display:flex; align-items:center; padding-top:2px;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:700; font-size:13.5px;">
+                <input type="checkbox" id="modal-emitir-arca"> Emitir Factura Electrónica ARCA
+              </label>
             </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; border-top:2px solid #94a3b8; padding-top:8px; margin-top:8px;">
-              <span style="font-size:15px; font-weight:800;">TOTAL A COBRAR</span>
-              <span id="modal-tot-final" style="font-size:20px; font-weight:800; color:var(--primary, #1a6b3c);">${App.formatCurrency(totalFinal)}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Cliente y Facturación ARCA -->
-        <div style="background:var(--bg); padding:12px; border-radius:10px; border:1px solid #cbd5e1; display:flex; flex-direction:column; gap:10px;">
-          <div class="form-group" style="margin-bottom:0;">
-            <label class="form-label">Cliente (Opcional)</label>
-            <select id="modal-cliente-id" class="form-select">
-              <option value="">Consumidor Final (sin cliente asignado)</option>
-              ${clientesOptions}
-            </select>
-          </div>
-          <div class="form-row">
-            <div class="form-group" style="margin-bottom:0;">
-              <label class="form-label">CUIT / DNI Receptor (ARCA)</label>
-              <input type="text" id="modal-doc-nro" class="form-input" placeholder="0 = Consumidor Final" inputmode="numeric" maxlength="11">
-            </div>
-            <div class="form-group" style="margin-bottom:0;">
-              <label class="form-label">Condición IVA Receptor</label>
-              <select id="modal-condicion-iva" class="form-select">
-                <option value="5">Consumidor Final (5)</option>
-                <option value="6">Responsable Monotributo (6)</option>
-                <option value="1">IVA Responsable Inscripto (1)</option>
-                <option value="4">IVA Sujeto Exento (4)</option>
-                <option value="13">Monotributista Social (13)</option>
-              </select>
-            </div>
-          </div>
-          <div style="display:flex; align-items:center; padding-top:4px;">
-            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:700;">
-              <input type="checkbox" id="modal-emitir-arca"> Emitir Factura Electrónica ARCA
-            </label>
           </div>
         </div>
       `,
