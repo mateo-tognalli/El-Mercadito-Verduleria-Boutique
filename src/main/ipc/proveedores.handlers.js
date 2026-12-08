@@ -1,6 +1,7 @@
 const { ipcMain } = require('electron');
 const { query, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
+const { requireAdmin } = require('./auth.handlers');
 
 function normalizarSoloDigitos(valor) {
   if (valor === null || valor === undefined) return '';
@@ -59,6 +60,7 @@ function registerProveedoresHandlers() {
   });
 
   ipcMain.handle('proveedores:crear', async (_event, data) => {
+    requireAdmin();
     const { razon_social, contacto, telefono, cuit, observaciones } = data;
     if (!razon_social || razon_social.trim() === '') {
       throw new Error('La razón social es requerida.');
@@ -91,6 +93,7 @@ function registerProveedoresHandlers() {
   });
 
   ipcMain.handle('proveedores:actualizar', async (_event, data) => {
+    requireAdmin();
     const { id, razon_social, contacto, telefono, cuit, observaciones } = data;
     if (!id) throw new Error('El ID del proveedor es requerido.');
     if (!razon_social || razon_social.trim() === '') {
@@ -127,6 +130,7 @@ function registerProveedoresHandlers() {
   });
 
   ipcMain.handle('proveedores:eliminar', async (_event, id) => {
+    requireAdmin();
     if (!id) throw new Error('El ID del proveedor es requerido.');
 
     const [productos] = await query(

@@ -1,0 +1,3791 @@
+==================== src/main/main.js ====================
+const { app, BrowserWindow, dialog, Menu } = require('electron');
+const path = require('path');
+const { paths, ensureDirectories } = require('./paths');
+
+ensureDirectories();
+require('dotenv').config({ path: paths.envFile });
+
+const cluster = require('./lan-cluster');
+const mysqlEmbedded = require('./mysql-embedded');
+const { bootstrapDatabase } = require('./db-bootstrap');
+const { initPool, testConnection, closePool } = require('./database');
+const { registerAllHandlers } = require('./ipc');
+
+let mainWindow = null;
+let isQuitting = false;
+
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
+function createWindow() {
+  Menu.setApplicationMenu(null);
+
+  const isDev = !app.isPackaged;
+
+  mainWindow = new BrowserWindow({
+    width: 1366,
+    height: 768,
+    minWidth: 1024,
+    minHeight: 650,
+    show: false,
+    autoHideMenuBar: true,
+    title: 'El Mercadito — Sistema de Ventas',
+    icon: path.join(__dirname, '..', 'renderer', 'assets', 'logo.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      devTools: isDev,
+    },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+
+  // Abrir siempre maximizada ocupando toda la pantalla útil
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.maximize();
+    mainWindow.show();
+  });
+
+  if (!isDev) {
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      const key = String(input.key || '').toUpperCase();
+      const isDevToolsShortcut =
+        key === 'F12' ||
+        ((input.control || input.meta) && input.shift && ['I', 'J', 'C'].includes(key));
+      if (isDevToolsShortcut) {
+        event.preventDefault();
+      }
+    });
+  }
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) {
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(async () => {
+  if (!gotTheLock) return;
+  try {
+    await cluster.start(bootstrapDatabase);
+
+    initPool();
+    const dbOk = await testConnection();
+    if (!dbOk) {
+      throw new Error('No se pudo establecer conexión con el servidor de base de datos.');
+    }
+
+    registerAllHandlers();
+
+    cluster.on('master-changed', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('cluster:estado-actualizado', cluster.getClusterStatus());
+      }
+    });
+
+    cluster.on('remote-data-changed', (entity) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('cluster:datos-actualizados', entity);
+      }
+    });
+
+    createWindow();
+  } catch (err) {
+    console.error('Error crítico al iniciar:', err);
+    dialog.showErrorBox(
+      'Error al iniciar El Mercadito',
+      `No se pudo inicializar el sistema o la base de datos.\n\nDetalle: ${err.message}`
+    );
+    isQuitting = true;
+    await cluster.stop().catch(() => { });
+    await mysqlEmbedded.stop().catch(() => { });
+    app.quit();
+    return;
+  }
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+app.on('before-quit', async (event) => {
+  if (!gotTheLock || isQuitting) return;
+  event.preventDefault();
+  isQuitting = true;
+
+  const shutdownWork = (async () => {
+    try {
+      await cluster.stop();
+      await closePool();
+    } finally {
+      await mysqlEmbedded.stop();
+    }
+  })();
+
+  const timeoutGuard = new Promise((resolve) => setTimeout(resolve, 5000));
+  await Promise.race([shutdownWork, timeoutGuard]).catch(() => { });
+  app.quit();
+});
+==================== src/main/database.js ====================
+const mysql = require('mysql2/promise');
+const cluster = require('./lan-cluster');
+
+class ResilientDatabase {
+  constructor() {
+    this.pool = null;
+    this.currentConfigKey = null;
+
+    this.query = this.query.bind(this);
+    this.execute = this.execute.bind(this);
+    this.getConnection = this.getConnection.bind(this);
+    this.withTransaction = this.withTransaction.bind(this);
+    this.calcularPaginacion = this.calcularPaginacion.bind(this);
+    this.queryPaginada = this.queryPaginada.bind(this);
+    this.initPool = this.initPool.bind(this);
+    this.testConnection = this.testConnection.bind(this);
+    this.closePool = this.closePool.bind(this);
+
+    cluster.on('master-changed', (connConfig) => {
+      this.rebuildPool(connConfig);
+    });
+  }
+
+  initPool() {
+    this.rebuildPool(cluster.getConnectionConfig());
+  }
+
+  rebuildPool(connConfig) {
+    const configKey = `${connConfig.host}:${connConfig.port}:${connConfig.user}:${connConfig.database}`;
+    if (this.pool && this.currentConfigKey === configKey) {
+      return;
+    }
+
+    const oldPool = this.pool;
+    this.currentConfigKey = configKey;
+
+    this.pool = mysql.createPool({
+      host: connConfig.host,
+      port: connConfig.port,
+      user: connConfig.user,
+      password: connConfig.password,
+      database: connConfig.database,
+      waitForConnections: true,
+      connectionLimit: 15,
+      queueLimit: 0,
+      connectTimeout: 3000,
+      enableKeepAlive: true,
+      keepAliveInitialDelay: 5000,
+    });
+
+    if (oldPool) {
+      oldPool.end().catch(() => { });
+    }
+  }
+
+  getPool() {
+    if (!this.pool) {
+      this.rebuildPool(cluster.getConnectionConfig());
+    }
+    return this.pool;
+  }
+
+  async testConnection() {
+    try {
+      const [rows] = await this.query('SELECT 1 AS ok');
+      return rows[0]?.ok === 1;
+    } catch {
+      return false;
+    }
+  }
+
+  async closePool() {
+    if (this.pool) {
+      const poolToClose = this.pool;
+      this.pool = null;
+      this.currentConfigKey = null;
+      await poolToClose.end().catch(() => { });
+    }
+  }
+
+  isNetworkFailure(err) {
+    const transientCodes = new Set([
+      'ECONNREFUSED',
+      'ECONNRESET',
+      'EPIPE',
+      'ETIMEDOUT',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      'PROTOCOL_CONNECTION_LOST',
+      'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR',
+      'PROTOCOL_ENQUEUE_AFTER_QUIT',
+      'ER_SERVER_SHUTDOWN',
+      'POOL_CLOSED',
+    ]);
+    return (
+      transientCodes.has(err?.code) ||
+      String(err?.message || '').includes('Pool is closed')
+    );
+  }
+
+  isDeadlockFailure(err) {
+    return err?.code === 'ER_LOCK_DEADLOCK' || err?.code === 'ER_LOCK_WAIT_TIMEOUT';
+  }
+
+  async query(sql, params = []) {
+    return this.executeWithFailover(async (pool) => pool.query(sql, params));
+  }
+
+  async execute(sql, params = []) {
+    return this.executeWithFailover(async (pool) => pool.execute(sql, params));
+  }
+
+  async getConnection() {
+    return this.executeWithFailover(async (pool) => pool.getConnection());
+  }
+
+  async withTransaction(callback) {
+    return this.executeWithFailover(async (pool) => {
+      const maxDeadlockRetries = 3;
+      for (let dlAttempt = 1; dlAttempt <= maxDeadlockRetries; dlAttempt++) {
+        const conn = await pool.getConnection();
+        try {
+          await conn.beginTransaction();
+          const result = await callback(conn);
+          await conn.commit();
+          return result;
+        } catch (err) {
+          await conn.rollback().catch(() => { });
+          if (this.isDeadlockFailure(err) && dlAttempt < maxDeadlockRetries) {
+            await new Promise((r) => setTimeout(r, 50 + Math.floor(Math.random() * 100)));
+            continue;
+          }
+          throw err;
+        } finally {
+          conn.release();
+        }
+      }
+    });
+  }
+
+  async executeWithFailover(operationFn, maxRetries = 6) {
+    let lastError;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        return await operationFn(this.getPool());
+      } catch (err) {
+        lastError = err;
+        if (!this.isNetworkFailure(err) || attempt === maxRetries) {
+          throw err;
+        }
+        if (cluster.role === 'SLAVE') {
+          cluster.triggerFailoverElection().catch(() => { });
+        }
+        await new Promise((r) => setTimeout(r, 1100));
+      }
+    }
+    throw lastError;
+  }
+
+  calcularPaginacion(filtros = {}) {
+    if (!filtros || (!filtros.pagina && !filtros.limite)) return null;
+    const pagina = Math.max(1, parseInt(filtros.pagina, 10) || 1);
+    const limite = Math.min(200, Math.max(1, parseInt(filtros.limite, 10) || 50));
+    const offset = (pagina - 1) * limite;
+    return { pagina, limite, offset };
+  }
+
+  async queryPaginada(dataSql, countSql, params, paginacion) {
+    const [[{ total }]] = await this.query(countSql, params);
+    const totalNum = Number(total) || 0;
+    const totalPaginas = Math.max(1, Math.ceil(totalNum / paginacion.limite));
+    const [items] = await this.query(`${dataSql} LIMIT ? OFFSET ?`, [
+      ...params,
+      paginacion.limite,
+      paginacion.offset,
+    ]);
+    return {
+      items,
+      total: totalNum,
+      pagina: paginacion.pagina,
+      limite: paginacion.limite,
+      totalPaginas,
+    };
+  }
+}
+
+module.exports = new ResilientDatabase();
+==================== src/main/mysql-embedded.js ====================
+const { spawn, execFile, execFileSync } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const net = require('net');
+const mysql = require('mysql2/promise');
+const { paths } = require('./paths');
+
+class MySQLEmbeddedManager {
+  constructor() {
+    this.process = null;
+    this.port = Number(process.env.DB_PORT) || 3307;
+    this.rootUser = 'root';
+    this.rootPassword = '';
+    this.lanUser = 'mercadito_lan';
+    this.lanPassword = 'MercaditoLAN_2026!Secure';
+
+    const rawDbName = String(process.env.DB_NAME || 'el_mercadito').trim();
+    this.dbName = /^[a-zA-Z0-9_]+$/.test(rawDbName) ? rawDbName : 'el_mercadito';
+
+    this.isRunning = false;
+
+    this.binDir = paths.mysqlBinDir;
+    this.baseDir = path.dirname(this.binDir);
+    this.mysqldPath = path.join(
+      this.binDir,
+      process.platform === 'win32' ? 'mysqld.exe' : 'mysqld'
+    );
+    this.dataDir = paths.mysqlDataDir;
+  }
+
+  async isPortOpen(port, host = '127.0.0.1') {
+    return new Promise((resolve) => {
+      const socket = new net.Socket();
+      socket.setTimeout(500);
+      socket.once('connect', () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once('timeout', () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.once('error', () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.connect(port, host);
+    });
+  }
+
+  ensureWindowsFirewallRule() {
+    if (process.platform !== 'win32') return;
+    const ensureRule = (ruleName, protocol, port) => {
+      execFile(
+        'netsh',
+        ['advfirewall', 'firewall', 'show', 'rule', `name=${ruleName}`],
+        (err) => {
+          if (err) {
+            execFile(
+              'netsh',
+              [
+                'advfirewall', 'firewall', 'add', 'rule',
+                `name=${ruleName}`,
+                'dir=in',
+                'action=allow',
+                `protocol=${protocol}`,
+                `localport=${port}`
+              ],
+              () => { }
+            );
+          }
+        }
+      );
+    };
+
+    ensureRule('ElMercadito_MySQL_LAN', 'TCP', this.port);
+    ensureRule('ElMercadito_Cluster_UDP', 'UDP', 41234);
+  }
+
+  killOrphanProcess() {
+    if (process.platform !== 'win32') return;
+    try {
+      const escapedPath = this.mysqldPath.replace(/'/g, "''");
+      execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `Get-CimInstance Win32_Process -Filter "Name = 'mysqld.exe'" | Where-Object { $_.ExecutablePath -eq '${escapedPath}' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
+        ],
+        { windowsHide: true, stdio: 'ignore' }
+      );
+    } catch { }
+  }
+
+  createBootstrapInitFile() {
+    const initSqlPath = path.join(paths.userData, 'mysql-bootstrap-init.sql');
+    const sql = [
+      "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '';",
+      "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;",
+      `CREATE DATABASE IF NOT EXISTS \`${this.dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
+      `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}';`,
+      `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}';`,
+      `GRANT ALL PRIVILEGES ON \`${this.dbName}\`.* TO '${this.lanUser}'@'%' WITH GRANT OPTION;`,
+      'FLUSH PRIVILEGES;'
+    ].join('\n');
+    fs.writeFileSync(initSqlPath, sql, 'utf8');
+    return initSqlPath;
+  }
+
+  async initializeDataDir() {
+    const mysqlSystemDir = path.join(this.dataDir, 'mysql');
+    if (fs.existsSync(mysqlSystemDir)) return false;
+
+    this.killOrphanProcess();
+
+    if (fs.existsSync(this.dataDir)) {
+      fs.rmSync(this.dataDir, { recursive: true, force: true });
+    }
+    fs.mkdirSync(this.dataDir, { recursive: true });
+
+    await new Promise((resolve, reject) => {
+      let stderrOutput = '';
+      const initProc = spawn(
+        this.mysqldPath,
+        [
+          '--initialize-insecure',
+          `--basedir=${this.baseDir}`,
+          `--datadir=${this.dataDir}`
+        ],
+        { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }
+      );
+      initProc.stderr.on('data', (chunk) => {
+        stderrOutput += chunk.toString();
+      });
+      initProc.on('error', reject);
+      initProc.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`mysqld --initialize-insecure falló (código ${code}): ${stderrOutput.trim()}`));
+      });
+    });
+
+    return true;
+  }
+
+  async start() {
+    if (this.port === 3306) {
+      this.port = 3307;
+    }
+
+    if (this.isRunning && (await this.isPortOpen(this.port))) {
+      return { host: '127.0.0.1', port: this.port };
+    }
+
+    while (await this.isPortOpen(this.port)) {
+      try {
+        await this.configureLanPrivileges();
+        this.isRunning = true;
+        this.ensureWindowsFirewallRule();
+        return { host: '127.0.0.1', port: this.port };
+      } catch {
+        this.port += 1;
+      }
+    }
+
+    if (!fs.existsSync(this.mysqldPath)) {
+      throw new Error(`Binario de MySQL no encontrado en: ${this.mysqldPath}`);
+    }
+
+    await this.initializeDataDir();
+    this.ensureWindowsFirewallRule();
+    const initSqlPath = this.createBootstrapInitFile();
+
+    const args = [
+      `--basedir=${this.baseDir}`,
+      `--datadir=${this.dataDir}`,
+      `--port=${this.port}`,
+      '--bind-address=0.0.0.0',
+      '--character-set-server=utf8mb4',
+      '--collation-server=utf8mb4_unicode_ci',
+      '--default-time-zone=-03:00',
+      '--max-connections=150',
+      '--innodb-flush-log-at-trx-commit=1',
+      '--skip-name-resolve',
+      `--init-file=${initSqlPath}`
+    ];
+
+    let earlyExitError = null;
+    let stderrLogs = '';
+
+    this.process = spawn(this.mysqldPath, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true
+    });
+
+    this.process.stderr.on('data', (chunk) => {
+      stderrLogs += chunk.toString();
+      if (stderrLogs.length > 3000) {
+        stderrLogs = stderrLogs.slice(-3000);
+      }
+    });
+
+    this.process.on('error', (err) => {
+      earlyExitError = err;
+    });
+
+    this.process.on('exit', (code) => {
+      this.isRunning = false;
+      this.process = null;
+      if (code !== 0 && code !== null) {
+        earlyExitError = new Error(
+          `mysqld.exe se cerró con código ${code}.\nDetalle: ${stderrLogs.trim() || 'Sin salida de error'}`
+        );
+      }
+    });
+
+    const maxWaitMs = 35000;
+    const startTime = Date.now();
+    while (Date.now() - startTime < maxWaitMs) {
+      if (earlyExitError) {
+        throw earlyExitError;
+      }
+      if (await this.isPortOpen(this.port)) {
+        this.isRunning = true;
+        await this.configureLanPrivileges();
+        return { host: '127.0.0.1', port: this.port };
+      }
+      await new Promise((r) => setTimeout(r, 300));
+    }
+
+    throw new Error(
+      `Timeout iniciando el motor MySQL embebido en puerto ${this.port}.\nLog: ${stderrLogs.trim() || 'Sin mensajes'}`
+    );
+  }
+
+  async configureLanPrivileges() {
+    let conn;
+    try {
+      conn = await mysql.createConnection({
+        host: '127.0.0.1',
+        port: this.port,
+        user: this.rootUser,
+        password: this.rootPassword
+      });
+
+      await conn.query(
+        `CREATE DATABASE IF NOT EXISTS \`${this.dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+      await conn.query(
+        `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}'`
+      );
+      await conn.query(
+        `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}'`
+      );
+      await conn.query(
+        `GRANT ALL PRIVILEGES ON \`${this.dbName}\`.* TO '${this.lanUser}'@'%' WITH GRANT OPTION`
+      );
+      await conn.query('FLUSH PRIVILEGES');
+    } finally {
+      if (conn) await conn.end();
+    }
+  }
+
+  async stop() {
+    if (!this.process) return;
+    try {
+      const conn = await mysql.createConnection({
+        host: '127.0.0.1',
+        port: this.port,
+        user: this.rootUser,
+        password: this.rootPassword
+      });
+      await conn.query('SHUTDOWN');
+      await conn.end();
+    } catch {
+      if (this.process) this.process.kill('SIGTERM');
+    } finally {
+      this.process = null;
+      this.isRunning = false;
+    }
+  }
+}
+
+module.exports = new MySQLEmbeddedManager();
+==================== src/main/ipc/backup.handlers.js ====================
+const { ipcMain } = require('electron');
+const { execFile } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { query } = require('../database');
+const { paths } = require('../paths');
+const cluster = require('../lan-cluster');
+
+function resolveMysqldumpPath() {
+  if (process.env.MYSQLDUMP_PATH && fs.existsSync(process.env.MYSQLDUMP_PATH)) {
+    return process.env.MYSQLDUMP_PATH;
+  }
+  const embeddedDump = path.join(paths.mysqlBinDir, 'mysqldump.exe');
+  if (fs.existsSync(embeddedDump)) {
+    return embeddedDump;
+  }
+  return 'mysqldump';
+}
+
+function createTempDefaultsFile(connCfg) {
+  const escapedPass = String(connCfg.password || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+
+  const content = [
+    '[client]',
+    `host=${connCfg.host}`,
+    `port=${connCfg.port}`,
+    `user=${connCfg.user}`,
+    `password="${escapedPass}"`,
+    ''
+  ].join('\n');
+
+  const tmpPath = path.join(
+    os.tmpdir(),
+    `mercadito_dump_${process.pid}_${Date.now()}.cnf`
+  );
+  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  return tmpPath;
+}
+
+function registerBackupHandlers() {
+  ipcMain.handle('backup:ejecutar', async () => {
+    const [rutaRows] = await query(
+      "SELECT valor FROM configuracion WHERE clave = 'ruta_backup' LIMIT 1"
+    );
+
+    let rutaBackup = rutaRows[0]?.valor?.trim() || '';
+
+    if (!rutaBackup) {
+      rutaBackup = paths.backupsDir;
+      if (!fs.existsSync(rutaBackup)) {
+        fs.mkdirSync(rutaBackup, { recursive: true });
+      }
+    } else if (!fs.existsSync(rutaBackup)) {
+      throw new Error(
+        `La carpeta de backup configurada no existe: "${rutaBackup}". Verificá la ruta en Configuración.`
+      );
+    }
+
+    const ahora = new Date();
+    const timestamp = ahora.toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
+    const nombreArchivo = `backup_el_mercadito_${timestamp}.sql`;
+    const rutaCompleta = path.join(rutaBackup, nombreArchivo);
+
+    const connCfg = cluster.getConnectionConfig();
+    const mysqldumpPath = resolveMysqldumpPath();
+    const tmpDefaultsFile = createTempDefaultsFile(connCfg);
+
+    try {
+      await new Promise((resolve, reject) => {
+        const args = [
+          `--defaults-extra-file=${tmpDefaultsFile}`,
+          '--default-character-set=utf8mb4',
+          `--result-file=${rutaCompleta}`,
+          '--single-transaction',
+          '--no-tablespaces',
+          '--routines',
+          '--triggers',
+          '--set-charset',
+          connCfg.database,
+        ];
+
+        execFile(
+          mysqldumpPath,
+          args,
+          { timeout: 60000, windowsHide: true },
+          (error, stdout, stderr) => {
+            if (error) {
+              if (fs.existsSync(rutaCompleta)) fs.unlinkSync(rutaCompleta);
+              reject(new Error(`mysqldump falló: ${stderr || error.message}`));
+              return;
+            }
+            resolve({ stdout, stderr });
+          }
+        );
+      });
+    } finally {
+      try {
+        if (fs.existsSync(tmpDefaultsFile)) {
+          fs.unlinkSync(tmpDefaultsFile);
+        }
+      } catch { }
+    }
+
+    if (!fs.existsSync(rutaCompleta)) {
+      throw new Error('El archivo de backup no se generó correctamente.');
+    }
+
+    const stats = fs.statSync(rutaCompleta);
+    if (stats.size === 0) {
+      fs.unlinkSync(rutaCompleta);
+      throw new Error('El archivo de backup resultó vacío (0 bytes).');
+    }
+
+    const tamanoMB = (stats.size / (1024 * 1024)).toFixed(2);
+
+    return {
+      success: true,
+      archivo: nombreArchivo,
+      ruta: rutaCompleta,
+      tamano: `${tamanoMB} MB`,
+      fecha: ahora.toLocaleString('es-AR'),
+      message: `Backup generado exitosamente: ${nombreArchivo} (${tamanoMB} MB)`,
+    };
+  });
+}
+
+module.exports = { registerBackupHandlers };
+==================== src/main/ipc/clientes.handlers.js ====================
+const { ipcMain } = require('electron');
+const { query, calcularPaginacion, queryPaginada } = require('../database');
+const cluster = require('../lan-cluster');
+
+function normalizarSoloDigitos(valor) {
+  if (valor === null || valor === undefined) return '';
+  return String(valor).replace(/\D/g, '');
+}
+
+function validarDatosCliente({ nombre, telefono, cuit_dni }) {
+  const nombreLimpio = String(nombre || '').trim();
+  if (!nombreLimpio) {
+    throw new Error('El nombre del cliente es requerido.');
+  }
+  if (/\d/.test(nombreLimpio)) {
+    throw new Error('El nombre del cliente no puede contener números.');
+  }
+
+  const telLimpio = normalizarSoloDigitos(telefono);
+  const cuitLimpio = normalizarSoloDigitos(cuit_dni);
+
+  if (telLimpio && (telLimpio.length < 6 || telLimpio.length > 20)) {
+    throw new Error('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+  }
+
+  if (cuitLimpio && (cuitLimpio.length < 7 || cuitLimpio.length > 11)) {
+    throw new Error('El CUIT/DNI debe contener entre 7 y 11 dígitos numéricos.');
+  }
+
+  return {
+    nombre: nombreLimpio,
+    telefono: telLimpio || null,
+    cuit_dni: cuitLimpio || null,
+  };
+}
+
+function registerClientesHandlers() {
+  ipcMain.handle('clientes:listar', async (_event, filtros = {}) => {
+    const params = [];
+    const conditions = [];
+
+    if (filtros.busqueda) {
+      conditions.push('(nombre LIKE ? OR telefono LIKE ? OR cuit_dni LIKE ?)');
+      const like = `%${filtros.busqueda}%`;
+      params.push(like, like, like);
+    }
+
+    const whereClause = conditions.length > 0 ? ' WHERE ' + conditions.join(' AND ') : '';
+    const paginacion = calcularPaginacion(filtros);
+
+    if (paginacion) {
+      return await queryPaginada(
+        `SELECT * FROM v_clientes${whereClause} ORDER BY nombre ASC`,
+        `SELECT COUNT(*) AS total FROM v_clientes${whereClause}`,
+        params,
+        paginacion
+      );
+    }
+
+    const [rows] = await query(`SELECT * FROM v_clientes${whereClause} ORDER BY nombre ASC`, params);
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
+  });
+
+  ipcMain.handle('clientes:obtener', async (_event, id) => {
+    const [rows] = await query('SELECT * FROM v_clientes WHERE id = ?', [id]);
+    if (rows.length === 0) throw new Error('Cliente no encontrado.');
+    return rows[0];
+  });
+
+  ipcMain.handle('clientes:crear', async (_event, data) => {
+    const { nombre, telefono, direccion, cuit_dni } = data;
+    const limpios = validarDatosCliente({ nombre, telefono, cuit_dni });
+
+    const [result] = await query(
+      'INSERT INTO clientes (nombre, telefono, direccion, cuit_dni) VALUES (?, ?, ?, ?)',
+      [limpios.nombre, limpios.telefono, direccion?.trim() || null, limpios.cuit_dni]
+    );
+    cluster.notifyDataMutated('clientes');
+    return { id: result.insertId, success: true };
+  });
+
+  ipcMain.handle('clientes:actualizar', async (_event, data) => {
+    const { id, nombre, telefono, direccion, cuit_dni } = data;
+    if (!id) throw new Error('El ID del cliente es requerido.');
+
+    const limpios = validarDatosCliente({ nombre, telefono, cuit_dni });
+
+    const [result] = await query(
+      'UPDATE clientes SET nombre = ?, telefono = ?, direccion = ?, cuit_dni = ? WHERE id = ? AND deleted_at IS NULL',
+      [limpios.nombre, limpios.telefono, direccion?.trim() || null, limpios.cuit_dni, id]
+    );
+    if (result.affectedRows === 0) throw new Error('Cliente no encontrado o ya eliminado.');
+
+    cluster.notifyDataMutated('clientes');
+    return { success: true };
+  });
+
+  ipcMain.handle('clientes:eliminar', async (_event, id) => {
+    if (!id) throw new Error('El ID del cliente es requerido.');
+
+    const [result] = await query(
+      'UPDATE clientes SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
+      [id]
+    );
+    if (result.affectedRows === 0) throw new Error('Cliente no encontrado o ya eliminado.');
+
+    cluster.notifyDataMutated('clientes');
+    return { success: true };
+  });
+}
+
+module.exports = { registerClientesHandlers };
+==================== src/renderer/js/app.js ====================
+const App = {
+  user: null,
+  currentPage: null,
+  _unsubCluster: null,
+  _unsubDatos: null,
+  _refreshTimer: null,
+  ADMIN_ONLY_PAGES: ['compras', 'proveedores', 'reportes', 'configuracion'],
+
+  authView: null,
+  appView: null,
+  mainContent: null,
+
+  async init() {
+    this.authView = document.getElementById('auth-view');
+    this.appView = document.getElementById('app-view');
+    this.mainContent = document.getElementById('main-content');
+
+    this.setupNavigation();
+    this.setupClusterListeners();
+
+    const savedUser = sessionStorage.getItem('user');
+    if (savedUser) {
+      try {
+        const parsed = JSON.parse(savedUser);
+        if (window.api?.auth?.syncSession) {
+          const verifiedUser = await window.api.auth.syncSession(parsed.id);
+          if (!verifiedUser) {
+            sessionStorage.removeItem('user');
+            this.showAuth('login');
+            return;
+          }
+          this.user = verifiedUser;
+          sessionStorage.setItem('user', JSON.stringify(verifiedUser));
+        } else {
+          this.user = parsed;
+        }
+        this.showApp();
+      } catch {
+        sessionStorage.removeItem('user');
+        this.showAuth('login');
+      }
+    } else {
+      this.showAuth('login');
+    }
+  },
+
+  isAdmin() {
+    return this.user?.rol === 'admin';
+  },
+
+  applyRolePermissions() {
+    const admin = this.isAdmin();
+
+    document.querySelectorAll('.sidebar-nav-item[data-page]').forEach((item) => {
+      const page = item.dataset.page;
+      const restricted = !admin && this.ADMIN_ONLY_PAGES.includes(page);
+      item.classList.toggle('hidden', restricted);
+    });
+
+    // Ocultar encabezados de sección que queden sin ítems visibles
+    document.querySelectorAll('.sidebar-nav-section').forEach((section) => {
+      const items = Array.from(section.querySelectorAll('.sidebar-nav-item[data-page]'));
+      if (items.length === 0) return;
+      const hasVisible = items.some((el) => !el.classList.contains('hidden'));
+      section.classList.toggle('hidden', !hasVisible);
+    });
+  },
+
+  updateClusterBadge(status) {
+    const badge = document.getElementById('cluster-status-badge');
+    if (!badge || !status) return;
+    if (status.role === 'MASTER') {
+      badge.textContent = `🟢 ${status.terminalName} · SERVIDOR PRINCIPAL`;
+    } else if (status.role === 'SLAVE') {
+      badge.textContent = `🟢 ${status.terminalName} · CAJA (${status.masterTerminal})`;
+    } else if (status.role === 'ELECTION') {
+      badge.textContent = `🟡 ${status.terminalName} · SINCRONIZANDO RED...`;
+    } else {
+      badge.textContent = `⚪ ${status.terminalName} · INICIANDO...`;
+    }
+  },
+
+  async setupClusterListeners() {
+    if (!window.api?.cluster) return;
+
+    if (this._unsubCluster) { this._unsubCluster(); this._unsubCluster = null; }
+    if (this._unsubDatos) { this._unsubDatos(); this._unsubDatos = null; }
+
+    try {
+      const initialStatus = await window.api.cluster.estado();
+      this.updateClusterBadge(initialStatus);
+    } catch { }
+
+    this._unsubCluster = window.api.cluster.onCambioCluster((status) => {
+      this.updateClusterBadge(status);
+      Toast.info(`Red LAN actualizada: ${status.terminalName} (${status.role})`);
+    });
+
+    this._unsubDatos = window.api.cluster.onDatosActualizados((_entity) => {
+      clearTimeout(this._refreshTimer);
+      this._refreshTimer = setTimeout(() => {
+        const pageObj = this.currentPage ? window.Pages[this.currentPage] : null;
+        if (!pageObj) return;
+
+        if (this.currentPage === 'nueva-venta' && pageObj.refreshProductosSilencioso) {
+          pageObj.refreshProductosSilencioso();
+        } else if (this.currentPage === 'dashboard' && typeof pageObj.init === 'function') {
+          pageObj.init();
+        } else if (
+          ['productos', 'clientes', 'proveedores', 'historial', 'reportes', 'compras', 'configuracion'].includes(this.currentPage) &&
+          typeof pageObj.loadData === 'function'
+        ) {
+          pageObj.loadData();
+        }
+      }, 150);
+    });
+  },
+
+  login(userData) {
+    this.user = userData;
+    sessionStorage.setItem('user', JSON.stringify(userData));
+    this.showApp();
+  },
+
+  async logout() {
+    if (this.currentPage && window.Pages[this.currentPage]?.destroy) {
+      window.Pages[this.currentPage].destroy();
+    }
+    try {
+      await window.api?.auth?.logout?.();
+    } catch { }
+    this.user = null;
+    this.currentPage = null;
+    sessionStorage.removeItem('user');
+    this.showAuth('login');
+  },
+
+  showAuth(page = 'login') {
+    this.appView.classList.add('hidden');
+    this.authView.classList.remove('hidden');
+
+    if (page === 'recuperar' && window.Pages.recuperar) {
+      this.authView.innerHTML = window.Pages.recuperar.render();
+      window.Pages.recuperar.init();
+    } else if (window.Pages.login) {
+      this.authView.innerHTML = window.Pages.login.render();
+      window.Pages.login.init();
+    }
+  },
+
+  showApp() {
+    this.authView.classList.add('hidden');
+    this.appView.classList.remove('hidden');
+
+    const displayName = document.getElementById('user-display-name');
+    const avatar = document.getElementById('user-avatar');
+    const roleEl = document.querySelector('.sidebar-user-role');
+    if (displayName && this.user) {
+      displayName.textContent = this.user.nombre_completo || this.user.username;
+    }
+    if (avatar && this.user) {
+      avatar.textContent = (this.user.nombre_completo || this.user.username).charAt(0).toUpperCase();
+    }
+    if (roleEl && this.user) {
+      roleEl.textContent = this.isAdmin() ? 'Administrador' : 'Empleado';
+    }
+
+    this.applyRolePermissions();
+    this.navigate('dashboard');
+  },
+
+  navigate(pageName) {
+    if (!window.Pages[pageName]) {
+      console.error(`Página "${pageName}" no encontrada.`);
+      return;
+    }
+
+    if (!this.isAdmin() && this.ADMIN_ONLY_PAGES.includes(pageName)) {
+      Toast.warning('Acceso restringido: solo administradores pueden ingresar a esta sección.');
+      if (this.currentPage !== 'dashboard') {
+        this.navigate('dashboard');
+      }
+      return;
+    }
+
+    if (this.currentPage && window.Pages[this.currentPage]?.destroy) {
+      window.Pages[this.currentPage].destroy();
+    }
+
+    this.currentPage = pageName;
+
+    document.querySelectorAll('.sidebar-nav-item').forEach((item) => {
+      item.classList.toggle('active', item.dataset.page === pageName);
+    });
+
+    this.mainContent.innerHTML = window.Pages[pageName].render();
+    this.mainContent.scrollTop = 0;
+
+    if (window.Pages[pageName].init) {
+      window.Pages[pageName].init();
+    }
+  },
+
+  setupNavigation() {
+    document.querySelectorAll('.sidebar-nav-item[data-page]').forEach((item) => {
+      item.addEventListener('click', () => {
+        const page = item.dataset.page;
+        if (page) this.navigate(page);
+      });
+    });
+
+    document.getElementById('btn-logout')?.addEventListener('click', () => {
+      Modal.confirm(
+        'Cerrar Sesión',
+        '¿Estás seguro de que querés cerrar la sesión?',
+        () => this.logout()
+      );
+    });
+  },
+
+  formatCurrency(amount) {
+    const num = parseFloat(amount) || 0;
+    return '$ ' + num.toLocaleString('es-AR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  },
+
+  formatQty(qty) {
+    const num = parseFloat(qty) || 0;
+    return Number(num.toFixed(3)).toLocaleString('es-AR', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 3,
+    });
+  },
+
+  escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  },
+
+  toLocalDateInput(dateObj = new Date()) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  },
+
+  formatDate(dateStr) {
+    if (!dateStr) return '-';
+    const date = new Date(dateStr);
+    return date.toLocaleDateString('es-AR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  },
+
+  formatDateTime(dateStr) {
+    if (!dateStr) return '-';
+    const date = new Date(dateStr);
+    return date.toLocaleDateString('es-AR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  },
+
+  paginationHTML(estado) {
+    const { pagina, totalPaginas, total } = estado;
+    if (!totalPaginas || totalPaginas <= 1) return '';
+    return `
+      <div class="pagination">
+        <span class="pagination-info">Página ${pagina} de ${totalPaginas} · ${total} registros</span>
+        <div class="pagination-controls">
+          <button class="btn btn-secondary btn-sm" data-page-action="prev" ${pagina <= 1 ? 'disabled' : ''}>‹ Anterior</button>
+          <button class="btn btn-secondary btn-sm" data-page-action="next" ${pagina >= totalPaginas ? 'disabled' : ''}>Siguiente ›</button>
+        </div>
+      </div>
+    `;
+  },
+
+  bindPagination(containerId, onChange) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.querySelectorAll('[data-page-action]').forEach((btn) => {
+      btn.addEventListener('click', () => onChange(btn.dataset.pageAction));
+    });
+  },
+
+  icons: {
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+    x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+    filter: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+    alertTriangle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    database: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>',
+    minus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  },
+};
+
+window.Pages = window.Pages || {};
+document.addEventListener('DOMContentLoaded', () => App.init());
+==================== src/renderer/js/pages/clientes.js ====================
+// ============================================================
+// src/renderer/js/pages/clientes.js
+// CRUD de Clientes con validación de Nombre (sin números) y Teléfono/CUIT numéricos
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.clientes = {
+  pagina: 1,
+  limite: 50,
+
+  soloDigitos(valor, maxLen = 20) {
+    return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
+  },
+
+  sinNumeros(valor) {
+    return String(valor || '').replace(/\d/g, '');
+  },
+
+  bindSoloNumeros(inputId, maxLen = 20) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('input', () => {
+      const limpio = this.soloDigitos(input.value, maxLen);
+      if (input.value !== limpio) {
+        input.value = limpio;
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const textoPegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const limpio = this.soloDigitos(textoPegado, maxLen);
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      input.value = (input.value.slice(0, start) + limpio + input.value.slice(end)).slice(0, maxLen);
+    });
+  },
+
+  bindSinNumeros(inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('keydown', (e) => {
+      if (/^\d$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+      }
+    });
+
+    input.addEventListener('input', () => {
+      const limpio = this.sinNumeros(input.value);
+      if (input.value !== limpio) {
+        input.value = limpio;
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const textoPegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const limpio = this.sinNumeros(textoPegado);
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      input.value = input.value.slice(0, start) + limpio + input.value.slice(end);
+    });
+  },
+
+  render() {
+    return `
+      <div class="page-container">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Clientes</h1>
+              <p class="page-subtitle">Gestión de clientes del negocio</p>
+            </div>
+          </div>
+          <div class="page-header-actions">
+            <button class="btn btn-primary" id="btn-nuevo-cliente">
+              ${App.icons.plus} Nuevo Cliente
+            </button>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <div class="table-toolbar">
+            <div class="search-bar">
+              <span class="search-icon">${App.icons.search}</span>
+              <input type="text" id="search-clientes" class="form-input"
+                     placeholder="Buscar por nombre, teléfono o CUIT...">
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Nombre</th>
+                <th>Teléfono</th>
+                <th>Dirección</th>
+                <th>CUIT/DNI</th>
+                <th class="text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="clientes-tbody">
+              <tr><td colspan="5" class="table-empty"><p>Cargando...</p></td></tr>
+            </tbody>
+          </table>
+          <div id="clientes-pagination"></div>
+        </div>
+      </div>
+    `;
+  },
+
+  async init() {
+    await this.loadData();
+
+    let searchTimeout;
+    document.getElementById('search-clientes').addEventListener('input', (e) => {
+      clearTimeout(searchTimeout);
+      searchTimeout = setTimeout(() => this.loadData(e.target.value, true), 300);
+    });
+
+    document.getElementById('btn-nuevo-cliente').addEventListener('click', () => {
+      this.openForm();
+    });
+
+    document.getElementById('clientes-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      if (btn.dataset.action === 'edit') {
+        this.openForm(id);
+      } else if (btn.dataset.action === 'delete' && App.isAdmin()) {
+        this.deleteCliente(id, btn.dataset.nombre || '');
+      }
+    });
+  },
+
+  async loadData(busqueda = null, resetPagina = false) {
+    if (busqueda !== null) this.busqueda = busqueda;
+    if (resetPagina) this.pagina = 1;
+
+    const isAdmin = App.isAdmin();
+
+    try {
+      const resultado = await window.api.clientes.listar({
+        busqueda: this.busqueda || '',
+        pagina: this.pagina,
+        limite: this.limite,
+      });
+      const clientes = resultado.items;
+      const tbody = document.getElementById('clientes-tbody');
+
+      document.getElementById('clientes-pagination').innerHTML = App.paginationHTML(resultado);
+      App.bindPagination('clientes-pagination', (accion) => {
+        this.pagina += accion === 'next' ? 1 : -1;
+        this.loadData();
+      });
+
+      if (clientes.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="table-empty"><p>No se encontraron clientes</p></td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = clientes.map(c => `
+        <tr>
+          <td class="font-bold">${App.escapeHtml(c.nombre)}</td>
+          <td>${c.telefono ? App.escapeHtml(c.telefono) : '<span class="text-muted">—</span>'}</td>
+          <td class="truncate" style="max-width:200px;">${c.direccion ? App.escapeHtml(c.direccion) : '<span class="text-muted">—</span>'}</td>
+          <td><span class="font-mono">${c.cuit_dni ? App.escapeHtml(c.cuit_dni) : '<span class="text-muted">—</span>'}</span></td>
+          <td class="text-right">
+            <div class="table-actions" style="justify-content:flex-end;">
+              <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${c.id}" title="Editar">
+                ${App.icons.edit}
+              </button>
+              ${isAdmin ? `
+                <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${c.id}" data-nombre="${App.escapeHtml(c.nombre)}" title="Eliminar">
+                  ${App.icons.trash}
+                </button>
+              ` : ''}
+            </div>
+          </td>
+        </tr>
+      `).join('');
+    } catch (error) {
+      Toast.error('Error al cargar clientes: ' + error.message);
+    }
+  },
+
+  async openForm(id = null) {
+    let data = { nombre: '', telefono: '', direccion: '', cuit_dni: '' };
+
+    if (id) {
+      try {
+        data = await window.api.clientes.obtener(id);
+      } catch (error) {
+        Toast.error('Error al cargar cliente: ' + error.message);
+        return;
+      }
+    }
+
+    const telefonoLimpio = this.soloDigitos(data.telefono, 20);
+    const cuitLimpio = this.soloDigitos(data.cuit_dni, 11);
+
+    Modal.open({
+      title: id ? 'Editar Cliente' : 'Nuevo Cliente',
+      body: `
+        <div class="form-group">
+          <label class="form-label">Nombre * (solo letras)</label>
+          <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(data.nombre || '')}" placeholder="Nombre completo">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Teléfono (solo números)</label>
+            <input type="tel" id="form-telefono" class="form-input" value="${App.escapeHtml(telefonoLimpio)}"
+                   placeholder="Ej: 3815123456" inputmode="numeric" pattern="[0-9]*" maxlength="20">
+          </div>
+          <div class="form-group">
+            <label class="form-label">CUIT / DNI (sin guiones)</label>
+            <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(cuitLimpio)}"
+                   placeholder="Ej: 20123456789" inputmode="numeric" pattern="[0-9]*" maxlength="11">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Dirección</label>
+          <input type="text" id="form-direccion" class="form-input" value="${App.escapeHtml(data.direccion || '')}" placeholder="Calle y número">
+        </div>
+      `,
+      saveText: id ? 'Actualizar' : 'Crear Cliente',
+      onSave: async () => {
+        const nombreVal = this.sinNumeros(document.getElementById('form-nombre').value).trim();
+        const telefonoVal = this.soloDigitos(document.getElementById('form-telefono').value, 20);
+        const cuitVal = this.soloDigitos(document.getElementById('form-cuit').value, 11);
+
+        const formData = {
+          nombre: nombreVal,
+          telefono: telefonoVal,
+          cuit_dni: cuitVal,
+          direccion: document.getElementById('form-direccion').value.trim(),
+        };
+
+        if (!formData.nombre) {
+          Toast.warning('El nombre es obligatorio y no puede contener números.');
+          return;
+        }
+        if (/\d/.test(formData.nombre)) {
+          Toast.warning('El nombre del cliente no puede contener números.');
+          return;
+        }
+        if (formData.telefono && (formData.telefono.length < 6 || formData.telefono.length > 20)) {
+          Toast.warning('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+          return;
+        }
+        if (formData.cuit_dni && (formData.cuit_dni.length < 7 || formData.cuit_dni.length > 11)) {
+          Toast.warning('El DNI/CUIT debe tener entre 7 y 11 dígitos sin guiones.');
+          return;
+        }
+
+        Modal.setLoading(true);
+        try {
+          if (id) {
+            await window.api.clientes.actualizar({ id, ...formData });
+            Toast.success('Cliente actualizado correctamente.');
+          } else {
+            await window.api.clientes.crear(formData);
+            Toast.success('Cliente creado correctamente.');
+          }
+          Modal.close();
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+          Modal.setLoading(false);
+        }
+      },
+      onOpen: () => {
+        this.bindSinNumeros('form-nombre');
+        this.bindSoloNumeros('form-telefono', 20);
+        this.bindSoloNumeros('form-cuit', 11);
+        document.getElementById('form-nombre')?.focus();
+      },
+    });
+  },
+
+  deleteCliente(id, nombre) {
+    if (!App.isAdmin()) return;
+    Modal.confirm(
+      'Eliminar Cliente',
+      `¿Estás seguro de eliminar a <strong>${App.escapeHtml(nombre)}</strong>? Esta acción se puede deshacer desde la base de datos.`,
+      async () => {
+        try {
+          await window.api.clientes.eliminar(id);
+          Toast.success('Cliente eliminado.');
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+        }
+      },
+      'Eliminar'
+    );
+  },
+};
+==================== src/renderer/js/pages/productos.js ====================
+// ============================================================
+// src/renderer/js/pages/productos.js
+// CRUD de Productos con barcode scanner, generador EAN-13 y validaciones
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.productos = {
+  proveedoresList: [],
+  filtros: {},
+  pagina: 1,
+  limite: 50,
+
+  parseStockDecimal(val, fallback = 0) {
+    if (val === '' || val === null || val === undefined) return fallback;
+    const num = Number(String(val).replace(',', '.'));
+    return Number.isFinite(num) ? Math.max(0, Math.round(num * 1000) / 1000) : fallback;
+  },
+
+  generarCodigoEAN13Interno() {
+    let base12 = '200';
+    for (let i = 0; i < 9; i++) {
+      base12 += Math.floor(Math.random() * 10);
+    }
+    let suma = 0;
+    for (let i = 0; i < 12; i++) {
+      const digito = parseInt(base12[i], 10);
+      suma += i % 2 === 0 ? digito : digito * 3;
+    }
+    const digitoVerificador = (10 - (suma % 10)) % 10;
+    return base12 + String(digitoVerificador);
+  },
+
+  async generarCodigoUnico() {
+    for (let intento = 0; intento < 8; intento++) {
+      const candidato = this.generarCodigoEAN13Interno();
+      try {
+        const existente = await window.api.productos.buscarCodigo(candidato);
+        if (!existente) return candidato;
+      } catch {
+        return candidato;
+      }
+    }
+    return this.generarCodigoEAN13Interno();
+  },
+
+  render() {
+    const isAdmin = App.isAdmin();
+
+    return `
+      <div class="page-container">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                <polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Productos</h1>
+              <p class="page-subtitle">Catálogo y stock</p>
+            </div>
+          </div>
+          <div class="page-header-actions">
+            <button class="btn btn-secondary" id="btn-filter-stock">
+              ${App.icons.alertTriangle} Stock Crítico
+            </button>
+            ${isAdmin ? `
+              <button class="btn btn-primary" id="btn-nuevo-producto">
+                ${App.icons.plus} Nuevo Producto
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="table-container">
+          <div class="table-toolbar">
+            <div class="search-bar">
+              <span class="search-icon">${App.icons.search}</span>
+              <input type="text" id="search-productos" class="form-input barcode-target"
+                     placeholder="Buscar por nombre o escanear código de barras...">
+            </div>
+          </div>
+          <table style="width:100%; table-layout:fixed; border-collapse:collapse;">
+            <colgroup>
+              <col style="width:15%;">
+              <col style="width:${isAdmin ? '27%' : '39%'};">
+              <col style="width:${isAdmin ? '17%' : '22%'};">
+              ${isAdmin ? '<col style="width:11%;">' : ''}
+              <col style="width:12%;">
+              <col style="width:10%;">
+              ${isAdmin ? '<col style="width:11%;">' : ''}
+            </colgroup>
+            <thead>
+              <tr>
+                <th style="text-align:left; vertical-align:middle;">Código</th>
+                <th style="text-align:left; vertical-align:middle;">Producto</th>
+                <th style="text-align:left; vertical-align:middle;">Proveedor</th>
+                ${isAdmin ? '<th style="text-align:left; vertical-align:middle;">Costo</th>' : ''}
+                <th style="text-align:left; vertical-align:middle;">Precio</th>
+                <th style="text-align:left; vertical-align:middle;">Stock</th>
+                ${isAdmin ? '<th style="text-align:left; vertical-align:middle;">Acciones</th>' : ''}
+              </tr>
+            </thead>
+            <tbody id="productos-tbody">
+              <tr><td colspan="${isAdmin ? 7 : 5}" class="table-empty"><p>Cargando...</p></td></tr>
+            </tbody>
+          </table>
+          <div id="productos-pagination"></div>
+        </div>
+      </div>
+    `;
+  },
+
+  async init() {
+    const isAdmin = App.isAdmin();
+
+    try {
+      const provRes = await window.api.proveedores.listar({});
+      this.proveedoresList = provRes.items || provRes || [];
+    } catch (e) {
+      this.proveedoresList = [];
+    }
+
+    await this.loadData();
+
+    let searchTimeout;
+    const searchInput = document.getElementById('search-productos');
+    searchInput.addEventListener('input', (e) => {
+      clearTimeout(searchTimeout);
+      searchTimeout = setTimeout(() => this.loadData({ ...this.filtros, busqueda: e.target.value }, true), 300);
+    });
+
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.start((code) => {
+        searchInput.value = code;
+        this.loadData({ ...this.filtros, busqueda: code }, true);
+      });
+    }
+
+    if (isAdmin) {
+      document.getElementById('btn-nuevo-producto')?.addEventListener('click', () => {
+        this.openForm();
+      });
+    }
+
+    this._filterStockCritico = false;
+    document.getElementById('btn-filter-stock').addEventListener('click', (e) => {
+      this._filterStockCritico = !this._filterStockCritico;
+      e.currentTarget.classList.toggle('btn-primary', this._filterStockCritico);
+      e.currentTarget.classList.toggle('btn-secondary', !this._filterStockCritico);
+      this.loadData({ ...this.filtros, stock_critico: this._filterStockCritico }, true);
+    });
+
+    if (isAdmin) {
+      document.getElementById('productos-tbody').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const id = Number(btn.dataset.id);
+        if (btn.dataset.action === 'edit') {
+          this.openForm(id);
+        } else if (btn.dataset.action === 'delete') {
+          this.deleteProducto(id, btn.dataset.nombre || '');
+        }
+      });
+    }
+  },
+
+  destroy() {
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.stop();
+    }
+  },
+
+  async loadData(filtros = null, resetPagina = false) {
+    if (filtros !== null) this.filtros = filtros;
+    if (resetPagina) this.pagina = 1;
+
+    const isAdmin = App.isAdmin();
+    const colCount = isAdmin ? 7 : 5;
+
+    try {
+      const resultado = await window.api.productos.listar({
+        ...this.filtros,
+        pagina: this.pagina,
+        limite: this.limite,
+      });
+      const productos = resultado.items;
+      const tbody = document.getElementById('productos-tbody');
+
+      document.getElementById('productos-pagination').innerHTML = App.paginationHTML(resultado);
+      App.bindPagination('productos-pagination', (accion) => {
+        this.pagina += accion === 'next' ? 1 : -1;
+        this.loadData();
+      });
+
+      if (productos.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="${colCount}" class="table-empty"><p>No se encontraron productos</p></td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = productos.map(p => {
+        const stock = parseFloat(p.stock) || 0;
+        const stockMin = parseFloat(p.stock_minimo) || 0;
+
+        let stockBadgeStyle =
+          'display:inline-flex; align-items:center; justify-content:center; padding:3px 10px; border-radius:8px; font-size:12.5px; font-weight:700; white-space:nowrap; ';
+        if (stock <= 0) {
+          stockBadgeStyle += 'background:rgba(220, 38, 38, 0.1); color:#dc2626; border:1px solid rgba(220, 38, 38, 0.28);';
+        } else if (stock <= stockMin) {
+          stockBadgeStyle += 'background:rgba(217, 119, 6, 0.11); color:#b45309; border:1px solid rgba(217, 119, 6, 0.3);';
+        } else {
+          stockBadgeStyle += 'background:rgba(22, 163, 74, 0.1); color:#15803d; border:1px solid rgba(22, 163, 74, 0.26);';
+        }
+
+        const codigoHtml = p.codigo_barras
+          ? `<span class="font-bold" style="font-family:inherit; font-weight:700;">${App.escapeHtml(p.codigo_barras)}</span>`
+          : '<span class="text-muted">—</span>';
+
+        return `
+          <tr>
+            <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${codigoHtml}</td>
+            <td class="font-bold" style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(p.nombre)}">${App.escapeHtml(p.nombre)}</td>
+            <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.proveedor_nombre ? App.escapeHtml(p.proveedor_nombre) : '<span class="text-muted">—</span>'}</td>
+            ${isAdmin ? `<td style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.costo)}</td>` : ''}
+            <td class="font-bold" style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.precio_venta)}</td>
+            <td style="text-align:left; vertical-align:middle; white-space:nowrap;">
+              <span style="${stockBadgeStyle}">${App.formatQty(stock)}</span>
+            </td>
+            ${isAdmin ? `
+              <td style="text-align:left; vertical-align:middle; white-space:nowrap;">
+                <div class="table-actions" style="display:inline-flex; align-items:center; justify-content:flex-start; gap:4px; margin:0;">
+                  <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
+                    ${App.icons.edit}
+                  </button>
+                  <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.nombre)}" title="Eliminar">
+                    ${App.icons.trash}
+                  </button>
+                </div>
+              </td>
+            ` : ''}
+          </tr>
+        `;
+      }).join('');
+    } catch (error) {
+      Toast.error('Error al cargar productos: ' + error.message);
+    }
+  },
+
+  async openForm(id = null) {
+    if (!App.isAdmin()) {
+      Toast.warning('Solo los administradores pueden crear o editar productos.');
+      return;
+    }
+
+    let data = {
+      codigo_barras: '', nombre: '', costo: '', precio_venta: '',
+      alicuota_iva: '21.00', stock: '', stock_minimo: '5', proveedor_id: '',
+    };
+
+    if (id) {
+      try {
+        data = await window.api.productos.obtener(id);
+      } catch (error) {
+        Toast.error('Error al cargar producto: ' + error.message);
+        return;
+      }
+    }
+
+    const proveedorOptions = this.proveedoresList.map(p =>
+      `<option value="${p.id}" ${p.id == data.proveedor_id ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`
+    ).join('');
+
+    const currentIva = parseFloat(data.alicuota_iva ?? 21);
+    const stockDecimal =
+      data.stock !== '' && data.stock !== null && data.stock !== undefined
+        ? this.parseStockDecimal(data.stock, 0)
+        : '';
+    const stockMinDecimal =
+      data.stock_minimo !== '' && data.stock_minimo !== null && data.stock_minimo !== undefined
+        ? this.parseStockDecimal(data.stock_minimo, 5)
+        : 5;
+
+    Modal.open({
+      title: id ? 'Editar Producto' : 'Nuevo Producto',
+      body: `
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Código de Barras / SKU</label>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="text" id="form-codigo" class="form-input" value="${App.escapeHtml(data.codigo_barras || '')}" placeholder="Escanear o generar">
+              <button type="button" id="btn-generar-codigo" class="btn btn-secondary btn-sm"
+                      title="Generar código interno EAN-13 aleatorio (13 dígitos)"
+                      style="flex-shrink:0; height:38px; padding:0 10px; display:inline-flex; align-items:center; justify-content:center;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="23 4 23 10 17 10"/>
+                  <polyline points="1 20 1 14 7 14"/>
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Proveedor</label>
+            <select id="form-proveedor" class="form-select">
+              <option value="">Sin proveedor</option>
+              ${proveedorOptions}
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Nombre del Producto *</label>
+          <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(data.nombre || '')}" placeholder="Ej: Tomate Redondo">
+        </div>
+        <div class="form-row-3">
+          <div class="form-group">
+            <label class="form-label">Costo</label>
+            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="100" min="0" inputmode="decimal">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Precio Venta (Final)</label>
+            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="100" min="0" inputmode="decimal">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Alícuota IVA</label>
+            <select id="form-iva" class="form-select">
+              <option value="21" ${currentIva === 21 ? 'selected' : ''}>21% (General)</option>
+              <option value="10.5" ${currentIva === 10.5 ? 'selected' : ''}>10.5% (Canasta Básica)</option>
+              <option value="0" ${currentIva === 0 ? 'selected' : ''}>0% (Exento)</option>
+              <option value="27" ${currentIva === 27 ? 'selected' : ''}>27% (Servicios)</option>
+            </select>
+          </div>
+        </div>
+        <div id="form-margen-alerta" style="display:none; margin-bottom:12px; padding:8px 12px; border-radius:8px; font-size:12.5px; font-weight:600; background:rgba(217, 119, 6, 0.12); color:#b45309; border:1px solid rgba(217, 119, 6, 0.3);">
+          ⚠️ Atención: El precio de venta es menor al costo del producto.
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Stock Actual (unidades o kg)</label>
+            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="1" min="0" inputmode="decimal">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Stock Mínimo (alerta)</label>
+            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="1" min="0" inputmode="decimal">
+          </div>
+        </div>
+      `,
+      saveText: id ? 'Actualizar' : 'Crear Producto',
+      onSave: async () => {
+        const rawStock = document.getElementById('form-stock').value;
+        const rawStockMin = document.getElementById('form-stock-min').value;
+        const costoNum = parseFloat(document.getElementById('form-costo').value) || 0;
+        const precioNum = parseFloat(document.getElementById('form-precio').value) || 0;
+
+        if (costoNum < 0 || precioNum < 0) {
+          Toast.warning('Los importes de costo y precio no pueden ser negativos.');
+          return;
+        }
+
+        const formData = {
+          codigo_barras: document.getElementById('form-codigo').value.trim(),
+          nombre: document.getElementById('form-nombre').value.trim(),
+          costo: document.getElementById('form-costo').value,
+          precio_venta: document.getElementById('form-precio').value,
+          alicuota_iva: document.getElementById('form-iva').value,
+          stock: rawStock === '' ? '0' : String(this.parseStockDecimal(rawStock, 0)),
+          stock_minimo: rawStockMin === '' ? '0' : String(this.parseStockDecimal(rawStockMin, 0)),
+          proveedor_id: document.getElementById('form-proveedor').value || null,
+        };
+
+        if (!formData.nombre) {
+          Toast.warning('El nombre del producto es obligatorio.');
+          return;
+        }
+
+        Modal.setLoading(true);
+        try {
+          if (id) {
+            await window.api.productos.actualizar({ id, ...formData });
+            Toast.success('Producto actualizado correctamente.');
+          } else {
+            await window.api.productos.crear(formData);
+            Toast.success('Producto creado correctamente.');
+          }
+          Modal.close();
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+          Modal.setLoading(false);
+        }
+      },
+      onOpen: () => {
+        const bindNoNegativo = (inputId) => {
+          const input = document.getElementById(inputId);
+          if (!input) return;
+          input.addEventListener('keydown', (e) => {
+            if (e.key === '-' || e.key === 'e' || e.key === 'E') {
+              e.preventDefault();
+            }
+          });
+        };
+
+        bindNoNegativo('form-costo');
+        bindNoNegativo('form-precio');
+        bindNoNegativo('form-stock');
+        bindNoNegativo('form-stock-min');
+
+        const costoInput = document.getElementById('form-costo');
+        const precioInput = document.getElementById('form-precio');
+        const alertaEl = document.getElementById('form-margen-alerta');
+
+        const checkMargen = () => {
+          const c = parseFloat(costoInput?.value) || 0;
+          const p = parseFloat(precioInput?.value) || 0;
+          if (alertaEl) {
+            alertaEl.style.display = (c > 0 && p > 0 && p < c) ? 'block' : 'none';
+          }
+        };
+
+        costoInput?.addEventListener('input', checkMargen);
+        precioInput?.addEventListener('input', checkMargen);
+        checkMargen();
+
+        const codeInput = document.getElementById('form-codigo');
+        const genBtn = document.getElementById('btn-generar-codigo');
+
+        genBtn?.addEventListener('click', async () => {
+          genBtn.disabled = true;
+          try {
+            const nuevoCodigo = await this.generarCodigoUnico();
+            if (codeInput) {
+              codeInput.value = nuevoCodigo;
+            }
+            const nombreInput = document.getElementById('form-nombre');
+            if (nombreInput && !nombreInput.value.trim()) {
+              nombreInput.focus();
+            }
+          } finally {
+            genBtn.disabled = false;
+          }
+        });
+
+        codeInput?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            document.getElementById('form-nombre')?.focus();
+          }
+        });
+
+        codeInput?.focus();
+      },
+    });
+  },
+
+  deleteProducto(id, nombre) {
+    if (!App.isAdmin()) return;
+    Modal.confirm(
+      'Eliminar Producto',
+      `¿Estás seguro de eliminar <strong>${App.escapeHtml(nombre)}</strong>?`,
+      async () => {
+        try {
+          await window.api.productos.eliminar(id);
+          Toast.success('Producto eliminado.');
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+        }
+      },
+      'Eliminar'
+    );
+  },
+};
+==================== src/renderer/js/pages/proveedores.js ====================
+// ============================================================
+// src/renderer/js/pages/proveedores.js
+// CRUD de Proveedores con validación estricta de teléfono y CUIT
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.proveedores = {
+  pagina: 1,
+  limite: 50,
+
+  soloDigitos(valor, maxLen = 20) {
+    return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
+  },
+
+  bindSoloNumeros(inputId, maxLen = 20) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('input', () => {
+      const limpio = this.soloDigitos(input.value, maxLen);
+      if (input.value !== limpio) {
+        input.value = limpio;
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const textoPegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const limpio = this.soloDigitos(textoPegado, maxLen);
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      const combinado = (input.value.slice(0, start) + limpio + input.value.slice(end)).slice(0, maxLen);
+      input.value = combinado;
+    });
+  },
+
+  render() {
+    const isAdmin = App.isAdmin();
+
+    return `
+      <div class="page-container">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="1" y="3" width="15" height="13" rx="2"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/>
+                <circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Proveedores</h1>
+              <p class="page-subtitle">Gestión de proveedores</p>
+            </div>
+          </div>
+          <div class="page-header-actions">
+            ${isAdmin ? `
+              <button class="btn btn-primary" id="btn-nuevo-proveedor">
+                ${App.icons.plus} Nuevo Proveedor
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div class="table-container">
+          <div class="table-toolbar">
+            <div class="search-bar">
+              <span class="search-icon">${App.icons.search}</span>
+              <input type="text" id="search-proveedores" class="form-input"
+                     placeholder="Buscar por razón social, contacto o CUIT...">
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Razón Social</th>
+                <th>Contacto</th>
+                <th>Teléfono</th>
+                <th>CUIT</th>
+                ${isAdmin ? '<th class="text-right">Acciones</th>' : ''}
+              </tr>
+            </thead>
+            <tbody id="proveedores-tbody">
+              <tr><td colspan="${isAdmin ? 5 : 4}" class="table-empty"><p>Cargando...</p></td></tr>
+            </tbody>
+          </table>
+          <div id="proveedores-pagination"></div>
+        </div>
+      </div>
+    `;
+  },
+
+  async init() {
+    const isAdmin = App.isAdmin();
+
+    await this.loadData();
+
+    let searchTimeout;
+    document.getElementById('search-proveedores').addEventListener('input', (e) => {
+      clearTimeout(searchTimeout);
+      searchTimeout = setTimeout(() => this.loadData(e.target.value, true), 300);
+    });
+
+    if (isAdmin) {
+      document.getElementById('btn-nuevo-proveedor')?.addEventListener('click', () => {
+        this.openForm();
+      });
+
+      document.getElementById('proveedores-tbody').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const id = Number(btn.dataset.id);
+        if (btn.dataset.action === 'edit') {
+          this.openForm(id);
+        } else if (btn.dataset.action === 'delete') {
+          this.deleteProveedor(id, btn.dataset.nombre || '');
+        }
+      });
+    }
+  },
+
+  async loadData(busqueda = null, resetPagina = false) {
+    if (busqueda !== null) this.busqueda = busqueda;
+    if (resetPagina) this.pagina = 1;
+
+    const isAdmin = App.isAdmin();
+    const colCount = isAdmin ? 5 : 4;
+
+    try {
+      const resultado = await window.api.proveedores.listar({
+        busqueda: this.busqueda || '',
+        pagina: this.pagina,
+        limite: this.limite,
+      });
+      const proveedores = resultado.items;
+      const tbody = document.getElementById('proveedores-tbody');
+
+      document.getElementById('proveedores-pagination').innerHTML = App.paginationHTML(resultado);
+      App.bindPagination('proveedores-pagination', (accion) => {
+        this.pagina += accion === 'next' ? 1 : -1;
+        this.loadData();
+      });
+
+      if (proveedores.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="${colCount}" class="table-empty"><p>No se encontraron proveedores</p></td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = proveedores.map(p => `
+        <tr>
+          <td class="font-bold">${App.escapeHtml(p.razon_social)}</td>
+          <td>${p.contacto ? App.escapeHtml(p.contacto) : '<span class="text-muted">—</span>'}</td>
+          <td>${p.telefono ? App.escapeHtml(p.telefono) : '<span class="text-muted">—</span>'}</td>
+          <td><span class="font-mono">${p.cuit ? App.escapeHtml(p.cuit) : '<span class="text-muted">—</span>'}</span></td>
+          ${isAdmin ? `
+            <td class="text-right">
+              <div class="table-actions" style="justify-content:flex-end;">
+                <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
+                  ${App.icons.edit}
+                </button>
+                <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.razon_social)}" title="Eliminar">
+                  ${App.icons.trash}
+                </button>
+              </div>
+            </td>
+          ` : ''}
+        </tr>
+      `).join('');
+    } catch (error) {
+      Toast.error('Error al cargar proveedores: ' + error.message);
+    }
+  },
+
+  async openForm(id = null) {
+    if (!App.isAdmin()) {
+      Toast.warning('Solo los administradores pueden crear o editar proveedores.');
+      return;
+    }
+
+    let data = { razon_social: '', contacto: '', telefono: '', cuit: '', observaciones: '' };
+
+    if (id) {
+      try {
+        data = await window.api.proveedores.obtener(id);
+      } catch (error) {
+        Toast.error('Error al cargar proveedor: ' + error.message);
+        return;
+      }
+    }
+
+    const telefonoLimpio = this.soloDigitos(data.telefono, 20);
+    const cuitLimpio = this.soloDigitos(data.cuit, 11);
+
+    Modal.open({
+      title: id ? 'Editar Proveedor' : 'Nuevo Proveedor',
+      body: `
+        <div class="form-group">
+          <label class="form-label">Razón Social *</label>
+          <input type="text" id="form-razon" class="form-input" value="${App.escapeHtml(data.razon_social || '')}" placeholder="Nombre de la empresa">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Contacto</label>
+            <input type="text" id="form-contacto" class="form-input" value="${App.escapeHtml(data.contacto || '')}" placeholder="Persona de contacto">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Teléfono (solo números)</label>
+            <input type="tel" id="form-telefono" class="form-input" value="${App.escapeHtml(telefonoLimpio)}"
+                   placeholder="Ej: 3815123456" inputmode="numeric" pattern="[0-9]*" maxlength="20">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">CUIT / DNI (sin guiones)</label>
+          <input type="text" id="form-cuit" class="form-input" value="${App.escapeHtml(cuitLimpio)}"
+                 placeholder="Ej: 30123456789" inputmode="numeric" pattern="[0-9]*" maxlength="11">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Observaciones</label>
+          <textarea id="form-obs" class="form-textarea" placeholder="Notas adicionales">${App.escapeHtml(data.observaciones || '')}</textarea>
+        </div>
+      `,
+      saveText: id ? 'Actualizar' : 'Crear Proveedor',
+      onSave: async () => {
+        const telefonoVal = this.soloDigitos(document.getElementById('form-telefono').value, 20);
+        const cuitVal = this.soloDigitos(document.getElementById('form-cuit').value, 11);
+
+        const formData = {
+          razon_social: document.getElementById('form-razon').value.trim(),
+          contacto: document.getElementById('form-contacto').value.trim(),
+          telefono: telefonoVal,
+          cuit: cuitVal,
+          observaciones: document.getElementById('form-obs').value.trim(),
+        };
+
+        if (!formData.razon_social) {
+          Toast.warning('La razón social es obligatoria.');
+          return;
+        }
+        if (formData.telefono && (formData.telefono.length < 6 || formData.telefono.length > 20)) {
+          Toast.warning('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+          return;
+        }
+        if (formData.cuit && (formData.cuit.length < 7 || formData.cuit.length > 11)) {
+          Toast.warning('El CUIT/DNI debe tener entre 7 y 11 dígitos sin guiones.');
+          return;
+        }
+
+        Modal.setLoading(true);
+        try {
+          if (id) {
+            await window.api.proveedores.actualizar({ id, ...formData });
+            Toast.success('Proveedor actualizado correctamente.');
+          } else {
+            await window.api.proveedores.crear(formData);
+            Toast.success('Proveedor creado correctamente.');
+          }
+          Modal.close();
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+          Modal.setLoading(false);
+        }
+      },
+      onOpen: () => {
+        this.bindSoloNumeros('form-telefono', 20);
+        this.bindSoloNumeros('form-cuit', 11);
+        document.getElementById('form-razon')?.focus();
+      },
+    });
+  },
+
+  deleteProveedor(id, nombre) {
+    if (!App.isAdmin()) return;
+    Modal.confirm(
+      'Eliminar Proveedor',
+      `¿Estás seguro de eliminar a <strong>${App.escapeHtml(nombre)}</strong>?`,
+      async () => {
+        try {
+          await window.api.proveedores.eliminar(id);
+          Toast.success('Proveedor eliminado.');
+          this.loadData();
+        } catch (error) {
+          Toast.error(error.message);
+        }
+      },
+      'Eliminar'
+    );
+  },
+};
+==================== src/renderer/js/pages/compras.js ====================
+// ============================================================
+// src/renderer/js/pages/compras.js
+// Registro e historial de compras (ingreso de mercadería con lector de barras)
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.compras = {
+  items: [],
+  proveedoresList: [],
+  productosList: [],
+  uuidOperacionActual: null,
+  filtrosHistorial: {},
+  pagina: 1,
+  limite: 25,
+
+  render() {
+    return `
+      <div class="page-container">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="8 17 12 21 16 17"/><line x1="12" y1="12" x2="12" y2="21"/>
+                <path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Compras</h1>
+              <p class="page-subtitle">Registrar ingreso de mercadería y consultar historial</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mb-3" style="max-width:980px;">
+          <div class="card-header">
+            <span class="card-title">Nueva Compra</span>
+          </div>
+          <div class="card-body">
+            <!-- Proveedor -->
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label">Proveedor *</label>
+                <select id="compra-proveedor" class="form-select">
+                  <option value="">Seleccionar proveedor</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Observaciones</label>
+                <input type="text" id="compra-obs" class="form-input" placeholder="Nota opcional (ej: Remito #1234)">
+              </div>
+            </div>
+
+            <!-- Agregar producto -->
+            <div style="border:1px solid var(--border-light); border-radius:var(--radius-md); padding:16px; margin-bottom:20px; background:var(--bg);">
+              <div class="form-label" style="margin-bottom:12px;">Agregar Producto (Seleccionar o escanear código de barras)</div>
+              <div class="form-row-3">
+                <div class="form-group" style="margin-bottom:0;">
+                  <select id="compra-producto" class="form-select">
+                    <option value="">Seleccionar producto</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.001" step="1" inputmode="decimal">
+                </div>
+                <div class="form-group" style="margin-bottom:0; display:flex; gap:8px;">
+                  <input type="number" id="compra-costo" class="form-input" placeholder="Costo unit." min="0" step="0.01" inputmode="decimal">
+                  <button type="button" class="btn btn-primary" id="btn-agregar-item" title="Agregar a la lista" style="flex-shrink:0;">
+                    ${App.icons.plus}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tabla de ítems -->
+            <table>
+              <thead>
+                <tr>
+                  <th>Producto</th>
+                  <th class="text-right">Cantidad</th>
+                  <th class="text-right">Costo Unit.</th>
+                  <th class="text-right">Subtotal</th>
+                  <th style="width:48px;"></th>
+                </tr>
+              </thead>
+              <tbody id="compra-items-tbody">
+                <tr><td colspan="5" class="table-empty"><p>Agregá productos a la compra</p></td></tr>
+              </tbody>
+              <tfoot>
+                <tr style="background:var(--primary-50);">
+                  <td colspan="3" class="text-right font-bold" style="font-size:15px;">TOTAL:</td>
+                  <td class="text-right font-bold text-primary" style="font-size:18px;" id="compra-total">$ 0,00</td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            </table>
+
+            <!-- Botón registrar -->
+            <div style="margin-top:20px; text-align:right;">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-registrar-compra" disabled>
+                Registrar Compra
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Historial de Compras -->
+        <div class="table-container" style="max-width:980px;">
+          <div class="table-toolbar" style="flex-wrap:wrap;">
+            <div class="card-title">Historial de Compras</div>
+            <div class="filter-bar">
+              <select id="filtro-compra-proveedor" class="form-select">
+                <option value="">Todos los proveedores</option>
+              </select>
+              <input type="date" id="filtro-compra-desde" class="form-input" title="Fecha desde">
+              <input type="date" id="filtro-compra-hasta" class="form-input" title="Fecha hasta">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-limpiar-filtros-compras">
+                Limpiar
+              </button>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="width:70px;">N°</th>
+                <th>Fecha</th>
+                <th>Terminal</th>
+                <th>Proveedor</th>
+                <th>Observaciones</th>
+                <th class="text-right">Total</th>
+                <th style="width:80px;">Detalle</th>
+              </tr>
+            </thead>
+            <tbody id="compras-historial-tbody">
+              <tr><td colspan="7" class="table-empty"><p>Cargando historial...</p></td></tr>
+            </tbody>
+          </table>
+          <div id="compras-pagination"></div>
+        </div>
+      </div>
+    `;
+  },
+
+  async init() {
+    this.items = [];
+    this.filtrosHistorial = {};
+    this.pagina = 1;
+    this.uuidOperacionActual = crypto.randomUUID();
+
+    await this.loadData();
+
+    // Escaneo directo con lector de código de barras en Compras
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.start((code) => {
+        const normalized = code.trim().toLowerCase();
+        const prod = this.productosList.find(
+          (p) => (p.codigo_barras || '').trim().toLowerCase() === normalized
+        );
+        if (prod) {
+          const prodSelect = document.getElementById('compra-producto');
+          const costoInput = document.getElementById('compra-costo');
+          const cantInput = document.getElementById('compra-cantidad');
+          if (prodSelect) prodSelect.value = String(prod.id);
+          if (costoInput) costoInput.value = prod.costo ?? '';
+          Toast.info(`Producto escaneado: ${prod.nombre}`);
+          cantInput?.focus();
+        } else {
+          Toast.warning(`Producto con código "${code}" no encontrado.`);
+        }
+      });
+    }
+
+    // Auto-fill costo al seleccionar producto
+    document.getElementById('compra-producto').addEventListener('change', (e) => {
+      const opt = e.target.selectedOptions[0];
+      if (opt && opt.dataset.costo) {
+        document.getElementById('compra-costo').value = opt.dataset.costo;
+      }
+      document.getElementById('compra-cantidad')?.focus();
+    });
+
+    // Atajo Enter en cantidad o costo
+    ['compra-cantidad', 'compra-costo'].forEach((inputId) => {
+      document.getElementById(inputId)?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          this.addItem();
+        }
+      });
+    });
+
+    // Agregar ítem
+    document.getElementById('btn-agregar-item').addEventListener('click', () => this.addItem());
+
+    // Delegación para eliminar ítem del carrito de compra
+    document.getElementById('compra-items-tbody').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-remove-index]');
+      if (!btn) return;
+      this.removeItem(Number(btn.dataset.removeIndex));
+    });
+
+    // Registrar compra
+    document.getElementById('btn-registrar-compra').addEventListener('click', () => this.registrarCompra());
+
+    // Filtros de historial
+    const aplicarFiltros = () => {
+      this.filtrosHistorial = {
+        proveedor_id: document.getElementById('filtro-compra-proveedor')?.value || '',
+        fecha_desde: document.getElementById('filtro-compra-desde')?.value || '',
+        fecha_hasta: document.getElementById('filtro-compra-hasta')?.value || '',
+      };
+      this.pagina = 1;
+      this.loadHistorial();
+    };
+
+    document.getElementById('filtro-compra-proveedor')?.addEventListener('change', aplicarFiltros);
+    document.getElementById('filtro-compra-desde')?.addEventListener('change', aplicarFiltros);
+    document.getElementById('filtro-compra-hasta')?.addEventListener('change', aplicarFiltros);
+
+    document.getElementById('btn-limpiar-filtros-compras')?.addEventListener('click', () => {
+      const fProv = document.getElementById('filtro-compra-proveedor');
+      const fDesde = document.getElementById('filtro-compra-desde');
+      const fHasta = document.getElementById('filtro-compra-hasta');
+      if (fProv) fProv.value = '';
+      if (fDesde) fDesde.value = '';
+      if (fHasta) fHasta.value = '';
+      aplicarFiltros();
+    });
+
+    // Delegación para ver detalle de compra
+    document.getElementById('compras-historial-tbody')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-detalle-id]');
+      if (!btn) return;
+      this.verDetalle(Number(btn.dataset.detalleId));
+    });
+  },
+
+  destroy() {
+    if (typeof BarcodeScanner !== 'undefined') {
+      BarcodeScanner.stop();
+    }
+  },
+
+  async loadData() {
+    try {
+      const [provRes, prodRes] = await Promise.all([
+        window.api.proveedores.listar({}),
+        window.api.productos.listar({}),
+      ]);
+
+      this.proveedoresList = provRes.items || provRes || [];
+      this.productosList = prodRes.items || prodRes || [];
+
+      const provSelect = document.getElementById('compra-proveedor');
+      if (provSelect) {
+        const prevProv = provSelect.value;
+        provSelect.innerHTML = '<option value="">Seleccionar proveedor</option>' +
+          this.proveedoresList
+            .map(p => `<option value="${p.id}" ${String(p.id) === prevProv ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`)
+            .join('');
+      }
+
+      const filtroProvSelect = document.getElementById('filtro-compra-proveedor');
+      if (filtroProvSelect) {
+        const prevFiltroProv = filtroProvSelect.value;
+        filtroProvSelect.innerHTML = '<option value="">Todos los proveedores</option>' +
+          this.proveedoresList
+            .map(p => `<option value="${p.id}" ${String(p.id) === prevFiltroProv ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`)
+            .join('');
+      }
+
+      const prodSelect = document.getElementById('compra-producto');
+      if (prodSelect) {
+        const prevProd = prodSelect.value;
+        prodSelect.innerHTML = '<option value="">Seleccionar producto</option>' +
+          this.productosList
+            .map(p => `<option value="${p.id}" data-costo="${p.costo}" ${String(p.id) === prevProd ? 'selected' : ''}>${App.escapeHtml(p.nombre)}</option>`)
+            .join('');
+      }
+
+      await this.loadHistorial();
+    } catch (e) {
+      Toast.error('Error al cargar datos: ' + e.message);
+    }
+  },
+
+  async loadHistorial() {
+    const tbody = document.getElementById('compras-historial-tbody');
+    if (!tbody || !window.api?.compras?.listar) return;
+
+    try {
+      const params = {
+        pagina: this.pagina,
+        limite: this.limite,
+      };
+      if (this.filtrosHistorial.proveedor_id) params.proveedor_id = Number(this.filtrosHistorial.proveedor_id);
+      if (this.filtrosHistorial.fecha_desde) params.fecha_desde = this.filtrosHistorial.fecha_desde;
+      if (this.filtrosHistorial.fecha_hasta) params.fecha_hasta = this.filtrosHistorial.fecha_hasta;
+
+      const res = await window.api.compras.listar(params);
+      const compras = Array.isArray(res) ? res : (res.items || []);
+
+      const pagEl = document.getElementById('compras-pagination');
+      if (pagEl && !Array.isArray(res)) {
+        pagEl.innerHTML = App.paginationHTML(res);
+        App.bindPagination('compras-pagination', (accion) => {
+          this.pagina += accion === 'next' ? 1 : -1;
+          this.loadHistorial();
+        });
+      }
+
+      if (compras.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="table-empty"><p>No hay compras registradas</p></td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = compras.map((c) => {
+        const fecha = c.fecha || c.created_at;
+        const obs = c.observaciones ? App.escapeHtml(c.observaciones) : '<span class="text-muted">—</span>';
+        return `
+          <tr>
+            <td class="font-bold">#${c.id}</td>
+            <td style="white-space:nowrap;">${App.formatDateTime(fecha)}</td>
+            <td><span class="badge badge-neutral">${App.escapeHtml(c.terminal_id || 'CAJA-01')}</span></td>
+            <td class="font-bold">${App.escapeHtml(c.proveedor_nombre || 'Sin proveedor')}</td>
+            <td class="truncate" style="max-width:220px;" title="${App.escapeHtml(c.observaciones || '')}">${obs}</td>
+            <td class="text-right font-bold text-primary" style="white-space:nowrap;">${App.formatCurrency(c.total)}</td>
+            <td class="text-center">
+              <button type="button" class="btn btn-ghost btn-sm" data-detalle-id="${c.id}" title="Ver detalle de compra">
+                ${App.icons.eye}
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    } catch (error) {
+      tbody.innerHTML = '<tr><td colspan="7" class="table-empty"><p>Error al cargar historial</p></td></tr>';
+      Toast.error('Error al cargar historial de compras: ' + error.message);
+    }
+  },
+
+  async verDetalle(id) {
+    if (!window.api?.compras?.obtener) return;
+    try {
+      const compra = await window.api.compras.obtener(id);
+      const items = compra.items || [];
+      const fecha = compra.fecha || compra.created_at;
+
+      const rowsHtml = items.length > 0
+        ? items.map((it) => {
+          const subtotalItem = Number(it.cantidad || 0) * Number(it.costo_unitario || 0);
+          return `
+              <tr>
+                <td>
+                  <div class="font-bold">${App.escapeHtml(it.producto_nombre || `Producto #${it.producto_id}`)}</div>
+                  ${it.codigo_barras ? `<div class="text-muted" style="font-size:11px;">Cód: ${App.escapeHtml(it.codigo_barras)}</div>` : ''}
+                </td>
+                <td class="text-right">${App.formatQty(it.cantidad)}</td>
+                <td class="text-right">${App.formatCurrency(it.costo_unitario)}</td>
+                <td class="text-right font-bold">${App.formatCurrency(subtotalItem)}</td>
+              </tr>
+            `;
+        }).join('')
+        : '<tr><td colspan="4" class="table-empty"><p>Sin ítems detallados</p></td></tr>';
+
+      Modal.open({
+        title: `Detalle de Compra #${compra.id}`,
+        size: 'lg',
+        body: `
+          <div style="background:var(--bg); padding:14px 16px; border-radius:var(--radius-md); margin-bottom:16px; display:grid; grid-template-columns:1fr 1fr; gap:10px; font-size:13px;">
+            <div><span class="text-muted">Proveedor:</span> <strong>${App.escapeHtml(compra.proveedor_nombre || 'Sin proveedor')}</strong></div>
+            <div><span class="text-muted">Fecha:</span> <strong>${App.formatDateTime(fecha)}</strong></div>
+            <div><span class="text-muted">Terminal:</span> <strong>${App.escapeHtml(compra.terminal_id || 'CAJA-01')}</strong></div>
+            <div><span class="text-muted">Observaciones:</span> <strong>${App.escapeHtml(compra.observaciones || '—')}</strong></div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Producto</th>
+                <th class="text-right">Cantidad</th>
+                <th class="text-right">Costo Unit.</th>
+                <th class="text-right">Subtotal</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+            <tfoot>
+              <tr style="background:var(--primary-50);">
+                <td colspan="3" class="text-right font-bold" style="font-size:14px;">TOTAL COMPRA:</td>
+                <td class="text-right font-bold text-primary" style="font-size:17px;">${App.formatCurrency(compra.total)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        `,
+      });
+    } catch (error) {
+      Toast.error('Error al obtener detalle de compra: ' + error.message);
+    }
+  },
+
+  addItem() {
+    const prodSelect = document.getElementById('compra-producto');
+    const cantInput = document.getElementById('compra-cantidad');
+    const costoInput = document.getElementById('compra-costo');
+
+    const productoId = parseInt(prodSelect.value, 10);
+    const cantidad = Math.round((parseFloat(String(cantInput.value).replace(',', '.')) || 0) * 1000) / 1000;
+    const costoUnitario = parseFloat(String(costoInput.value).replace(',', '.'));
+
+    if (!productoId) { Toast.warning('Seleccioná un producto.'); return; }
+    if (!cantidad || cantidad <= 0) { Toast.warning('La cantidad debe ser mayor a 0.'); return; }
+    if (isNaN(costoUnitario) || costoUnitario < 0) { Toast.warning('El costo unitario es inválido.'); return; }
+
+    const producto = this.productosList.find(p => p.id === productoId);
+    if (!producto) return;
+
+    const existing = this.items.find(i => i.producto_id === productoId);
+    if (existing) {
+      existing.cantidad = Math.round((existing.cantidad + cantidad) * 1000) / 1000;
+      existing.costo_unitario = costoUnitario;
+    } else {
+      this.items.push({
+        producto_id: productoId,
+        nombre: producto.nombre,
+        cantidad,
+        costo_unitario: costoUnitario,
+      });
+    }
+
+    prodSelect.value = '';
+    cantInput.value = '';
+    costoInput.value = '';
+    prodSelect.focus();
+
+    this.renderItems();
+  },
+
+  removeItem(index) {
+    this.items.splice(index, 1);
+    this.renderItems();
+  },
+
+  renderItems() {
+    const tbody = document.getElementById('compra-items-tbody');
+    const totalEl = document.getElementById('compra-total');
+    const regBtn = document.getElementById('btn-registrar-compra');
+
+    if (this.items.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="table-empty"><p>Agregá productos a la compra</p></td></tr>';
+      totalEl.textContent = '$ 0,00';
+      regBtn.disabled = true;
+      return;
+    }
+
+    let total = 0;
+    tbody.innerHTML = this.items.map((item, i) => {
+      const subtotal = item.cantidad * item.costo_unitario;
+      total += subtotal;
+      return `
+        <tr>
+          <td class="font-bold">${App.escapeHtml(item.nombre)}</td>
+          <td class="text-right">${App.formatQty(item.cantidad)}</td>
+          <td class="text-right">${App.formatCurrency(item.costo_unitario)}</td>
+          <td class="text-right font-bold">${App.formatCurrency(subtotal)}</td>
+          <td class="text-right">
+            <button type="button" class="btn btn-ghost btn-sm" data-remove-index="${i}" title="Quitar">
+              ${App.icons.x}
+            </button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    totalEl.textContent = App.formatCurrency(total);
+    regBtn.disabled = false;
+  },
+
+  async registrarCompra() {
+    const proveedorId = document.getElementById('compra-proveedor').value;
+    const observaciones = document.getElementById('compra-obs').value;
+
+    if (!proveedorId) {
+      Toast.warning('Seleccioná un proveedor.');
+      return;
+    }
+
+    if (this.items.length === 0) {
+      Toast.warning('Agregá al menos un producto.');
+      return;
+    }
+
+    Modal.confirm(
+      'Confirmar Compra',
+      `¿Registrar compra con ${this.items.length} producto(s)?`,
+      async () => {
+        const regBtn = document.getElementById('btn-registrar-compra');
+        if (regBtn) regBtn.disabled = true;
+        try {
+          const result = await window.api.compras.crear({
+            uuid_operacion: this.uuidOperacionActual,
+            proveedor_id: parseInt(proveedorId, 10),
+            observaciones: observaciones || null,
+            items: this.items.map(i => ({
+              producto_id: i.producto_id,
+              cantidad: i.cantidad,
+              costo_unitario: i.costo_unitario,
+            })),
+          });
+
+          Toast.success(`¡Compra #${result.id} registrada! Total: ${App.formatCurrency(result.total)}`);
+
+          this.items = [];
+          this.uuidOperacionActual = crypto.randomUUID();
+          this.renderItems();
+          document.getElementById('compra-proveedor').value = '';
+          document.getElementById('compra-obs').value = '';
+
+          await this.loadData();
+        } catch (error) {
+          Toast.error('Error al registrar la compra: ' + error.message);
+          if (regBtn) regBtn.disabled = this.items.length === 0;
+        }
+      },
+      'Registrar'
+    );
+  },
+};
+==================== src/renderer/js/pages/reportes.js ====================
+// ============================================================
+// src/renderer/js/pages/reportes.js
+// Reportes financieros, rankings Top 10, gráficos Chart.js y exportación Excel/PDF
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.reportes = {
+  _requestSeq: 0,
+  vistaGraficos: false,
+  lastData: null,
+  charts: {},
+  _outsideClickHandler: null,
+
+  _fmtFecha(valor, fallback = '-') {
+    if (!valor) return fallback;
+    return typeof formatearFechaAR === 'function' ? formatearFechaAR(valor) : valor;
+  },
+
+  _fmtFechaArchivo(valor, fallback = '') {
+    if (!valor) return fallback;
+    return typeof formatearFechaArchivoAR === 'function'
+      ? formatearFechaArchivoAR(valor)
+      : String(valor).replace(/\//g, '-');
+  },
+
+  render() {
+    return `
+      <style>
+        #reportes-page .rep-kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(5, minmax(0, 1fr));
+          gap: 12px;
+          margin-bottom: 14px;
+        }
+        @media (max-width: 1180px) {
+          #reportes-page .rep-kpi-grid {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+          }
+        }
+        #reportes-page .rep-kpi-box {
+          background: var(--surface, #ffffff);
+          border: 1px solid #cbd5e1;
+          border-radius: 10px;
+          padding: 13px 15px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        #reportes-page .rep-kpi-label {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--text-secondary);
+        }
+        #reportes-page .rep-kpi-value {
+          font-size: 20px;
+          font-weight: 800;
+          color: var(--text);
+          line-height: 1.2;
+        }
+        #reportes-page .rep-kpi-sub {
+          font-size: 11.5px;
+          color: var(--text-secondary);
+        }
+        #reportes-page .rep-table th {
+          padding: 10px 14px;
+          font-size: 12.5px;
+          border-bottom: 1.5px solid #94a3b8;
+        }
+        #reportes-page .rep-table td {
+          padding: 9px 14px;
+          font-size: 13px;
+          border-bottom: 1px solid #cbd5e1;
+        }
+        #reportes-page .rep-table tbody tr:last-child td {
+          border-bottom: none;
+        }
+        #reportes-page .rep-charts-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 16px;
+        }
+        @media (max-width: 1024px) {
+          #reportes-page .rep-charts-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+        #reportes-page .rep-chart-wrap {
+          position: relative;
+          height: 290px;
+          width: 100%;
+          padding: 14px;
+          box-sizing: border-box;
+        }
+        #rep-export-menu {
+          position: absolute;
+          right: 0;
+          top: calc(100% + 6px);
+          min-width: 190px;
+          background: var(--surface, #ffffff);
+          border: 1px solid #cbd5e1;
+          border-radius: 10px;
+          box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
+          padding: 6px;
+          z-index: 50;
+          display: none;
+          flex-direction: column;
+          gap: 4px;
+        }
+        #rep-export-menu.open {
+          display: flex;
+        }
+        .rep-export-option {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          width: 100%;
+          padding: 8px 10px;
+          border: none;
+          background: transparent;
+          border-radius: 7px;
+          font-size: 13px;
+          font-weight: 600;
+          color: var(--text);
+          cursor: pointer;
+          text-align: left;
+        }
+        .rep-export-option:hover {
+          background: rgba(22, 163, 74, 0.09);
+          color: var(--primary);
+        }
+      </style>
+
+      <div class="page-container" id="reportes-page">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Reportes y Rentabilidad</h1>
+              <p class="page-subtitle">Ingresos por período, rankings Top 10 y análisis gráfico</p>
+            </div>
+          </div>
+
+          <div class="page-header-actions" style="display:flex; align-items:center; gap:10px;">
+            <button type="button" class="btn btn-secondary" id="btn-toggle-vista"
+                    style="height:38px; display:inline-flex; align-items:center; gap:7px;">
+              📊 Ver Gráficos
+            </button>
+
+            <div style="position:relative;" id="rep-export-wrapper">
+              <button type="button" class="btn btn-primary" id="btn-exportar-menu"
+                      style="height:38px; display:inline-flex; align-items:center; gap:7px;">
+                ${App.icons.download} Exportar ▾
+              </button>
+              <div id="rep-export-menu">
+                <button type="button" class="rep-export-option" id="btn-exportar-excel">
+                  📗 Exportar Excel (.xlsx)
+                </button>
+                <button type="button" class="rep-export-option" id="btn-exportar-pdf">
+                  📄 Exportar PDF (.pdf)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Barra de filtros compartida para Listas y Gráficos -->
+        <div class="card mb-3">
+          <div class="card-body" style="padding:12px 14px 14px 14px;">
+            <div class="filter-bar" style="display:flex; align-items:flex-end; flex-wrap:wrap; gap:10px; width:100%;">
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="rep-desde" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Fecha desde
+                </label>
+                <input type="date" id="rep-desde" class="form-input"
+                       style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+              </div>
+
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="rep-hasta" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Fecha hasta
+                </label>
+                <input type="date" id="rep-hasta" class="form-input"
+                       style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+              </div>
+
+              <div style="flex:1 1 140px; min-width:135px; display:flex; flex-direction:column; gap:4px;">
+                <label for="rep-periodo" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Período
+                </label>
+                <select id="rep-periodo" class="form-select"
+                        style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+                  <option value="semana" selected>1 Semana</option>
+                  <option value="mes">1 Mes</option>
+                  <option value="anio">1 Año</option>
+                </select>
+              </div>
+
+              <div style="flex:1 1 145px; min-width:140px; display:flex; flex-direction:column; gap:4px;">
+                <label for="rep-terminal" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Caja / Vendedor
+                </label>
+                <select id="rep-terminal" class="form-select"
+                        style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+                  <option value="TODAS">Todas las Cajas</option>
+                </select>
+              </div>
+
+              <div style="flex:1 1 145px; min-width:140px; display:flex; flex-direction:column; gap:4px;">
+                <label for="rep-metodo" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
+                  Método de pago
+                </label>
+                <select id="rep-metodo" class="form-select"
+                        style="width:100%; height:36px; margin:0; box-sizing:border-box;">
+                  <option value="TODOS">Todos los Medios</option>
+                  <option value="Efectivo">Efectivo</option>
+                  <option value="Transferencia">Transferencia</option>
+                </select>
+              </div>
+
+              <div style="display:inline-flex; align-items:center; gap:8px; flex-shrink:0;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-aplicar-reporte"
+                        style="height:36px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
+                  ${App.icons.filter} Filtrar
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-limpiar-reportes"
+                        style="height:36px; padding:0 14px; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap;">
+                  ${App.icons.x} Limpiar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sección 1: Ingresos por período (siempre visible en Listas y Gráficos) -->
+        <div class="card mb-3">
+          <div class="card-header" style="display:flex; align-items:center; justify-content:space-between;">
+            <span class="card-title">💰 Ingresos por período</span>
+            <span id="rep-rango-texto" style="font-size:12.5px; color:var(--text-secondary); font-weight:600;"></span>
+          </div>
+          <div class="card-body">
+            <div class="rep-kpi-grid">
+              <div class="rep-kpi-box" style="border-left:4px solid #2563eb;">
+                <span class="rep-kpi-label">Total Ventas</span>
+                <span class="rep-kpi-value" id="rep-total-ventas">0</span>
+                <span class="rep-kpi-sub">Operaciones realizadas</span>
+              </div>
+
+              <div class="rep-kpi-box" style="border-left:4px solid #16a34a;">
+                <span class="rep-kpi-label">Ingresos Totales</span>
+                <span class="rep-kpi-value" id="rep-ingresos-totales" style="color:#15803d;">$ 0,00</span>
+                <span class="rep-kpi-sub" id="rep-ganancia-sub">Ganancia neta: $ 0,00</span>
+              </div>
+
+              <div class="rep-kpi-box" style="border-left:4px solid #0891b2;">
+                <span class="rep-kpi-label">Promedio por Venta</span>
+                <span class="rep-kpi-value" id="rep-promedio-venta">$ 0,00</span>
+                <span class="rep-kpi-sub" id="rep-margen-sub">Margen neto: 0.0%</span>
+              </div>
+
+              <div class="rep-kpi-box" style="border-left:4px solid #d97706;">
+                <span class="rep-kpi-label">Venta Mínima</span>
+                <span class="rep-kpi-value" id="rep-venta-minima">$ 0,00</span>
+                <span class="rep-kpi-sub">Ticket más bajo del período</span>
+              </div>
+
+              <div class="rep-kpi-box" style="border-left:4px solid #7c3aed;">
+                <span class="rep-kpi-label">Venta Máxima</span>
+                <span class="rep-kpi-value" id="rep-venta-maxima">$ 0,00</span>
+                <span class="rep-kpi-sub">Ticket más alto del período</span>
+              </div>
+            </div>
+
+            <div style="display:flex; flex-wrap:wrap; gap:16px; padding-top:10px; border-top:1px solid #e2e8f0; font-size:12.5px; color:var(--text-secondary);">
+              <span>Costo Mercadería (CMV): <strong id="rep-cmv" style="color:var(--text);">$ 0,00</strong></span>
+              <span>•</span>
+              <span>Ganancia Neta Real: <strong id="rep-ganancia" style="color:#15803d;">$ 0,00</strong></span>
+              <span>•</span>
+              <span>Capital en Stock: <strong id="rep-stock-valor" style="color:var(--text);">$ 0,00</strong></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- VISTA NORMAL (LISTAS) -->
+        <div id="rep-vista-listas">
+          <div class="dashboard-grid" style="margin-bottom:16px;">
+            <div class="card">
+              <div class="card-header"><span class="card-title">🏆 Top 10 Productos Más Vendidos</span></div>
+              <div class="card-body" style="padding:0;">
+                <table class="rep-table">
+                  <thead>
+                    <tr>
+                      <th style="width:44px;">#</th>
+                      <th>Producto</th>
+                      <th class="text-right">Unid.</th>
+                      <th class="text-right">Ingresos</th>
+                      <th class="text-right">Ganancia</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rep-tabla-productos"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">🖥️ Top 10 Vendedores (Caja)</span></div>
+              <div class="card-body" style="padding:0;">
+                <table class="rep-table">
+                  <thead>
+                    <tr>
+                      <th style="width:44px;">#</th>
+                      <th>Caja / Vendedor</th>
+                      <th class="text-right">Ventas</th>
+                      <th class="text-right">Promedio</th>
+                      <th class="text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rep-tabla-terminales"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><span class="card-title">💳 Ingresos por Método de Pago</span></div>
+            <div class="card-body" style="padding:0;">
+              <table class="rep-table">
+                <thead>
+                  <tr>
+                    <th>Método de Pago</th>
+                    <th class="text-right">Operaciones</th>
+                    <th class="text-right">Total Recaudado</th>
+                  </tr>
+                </thead>
+                <tbody id="rep-tabla-metodos"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- VISTA GRÁFICOS (CHART.JS) -->
+        <div id="rep-vista-graficos" style="display:none;">
+          <div class="rep-charts-grid">
+            <div class="card">
+              <div class="card-header"><span class="card-title">📈 Evolución de Ingresos por Período</span></div>
+              <div class="rep-chart-wrap">
+                <canvas id="chart-ingresos-periodo"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">🏆 Top 10 Productos Más Vendidos (Unidades)</span></div>
+              <div class="rep-chart-wrap">
+                <canvas id="chart-top-productos"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">🖥️ Top 10 Vendedores (Caja)</span></div>
+              <div class="rep-chart-wrap">
+                <canvas id="chart-top-vendedores"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">💳 Distribución por Método de Pago</span></div>
+              <div class="rep-chart-wrap">
+                <canvas id="chart-metodos-pago"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
+  applyPeriodRange(periodo = 'semana') {
+    const hoy = new Date();
+    let desde;
+
+    if (periodo === 'mes') {
+      const targetYear = hoy.getFullYear();
+      const targetMonth = hoy.getMonth() - 1;
+      const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      desde = new Date(targetYear, targetMonth, Math.min(hoy.getDate(), maxDay));
+    } else if (periodo === 'anio') {
+      const targetYear = hoy.getFullYear() - 1;
+      const targetMonth = hoy.getMonth();
+      const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+      desde = new Date(targetYear, targetMonth, Math.min(hoy.getDate(), maxDay));
+    } else {
+      desde = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 7);
+    }
+
+    const desdeEl = document.getElementById('rep-desde');
+    const hastaEl = document.getElementById('rep-hasta');
+    const periodoEl = document.getElementById('rep-periodo');
+
+    if (desdeEl) desdeEl.value = App.toLocalDateInput(desde);
+    if (hastaEl) hastaEl.value = App.toLocalDateInput(hoy);
+    if (periodoEl) periodoEl.value = ['semana', 'mes', 'anio'].includes(periodo) ? periodo : 'semana';
+  },
+
+  async init() {
+    this.vistaGraficos = false;
+    this.lastData = null;
+    this.applyPeriodRange('semana');
+
+    await this.loadData();
+
+    const desdeInput = document.getElementById('rep-desde');
+    const hastaInput = document.getElementById('rep-hasta');
+    const periodoSelect = document.getElementById('rep-periodo');
+    const terminalSelect = document.getElementById('rep-terminal');
+    const metodoSelect = document.getElementById('rep-metodo');
+
+    const aplicarFiltros = () => {
+      if (desdeInput.value && hastaInput.value && desdeInput.value > hastaInput.value) {
+        hastaInput.value = desdeInput.value;
+      }
+      this.loadData();
+    };
+
+    periodoSelect.addEventListener('change', () => {
+      this.applyPeriodRange(periodoSelect.value);
+      this.loadData();
+    });
+
+    desdeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        aplicarFiltros();
+      }
+    });
+
+    hastaInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        aplicarFiltros();
+      }
+    });
+
+    terminalSelect.addEventListener('change', () => this.loadData());
+    metodoSelect.addEventListener('change', () => this.loadData());
+
+    document.getElementById('btn-aplicar-reporte').addEventListener('click', aplicarFiltros);
+
+    document.getElementById('btn-limpiar-reportes').addEventListener('click', () => {
+      this.applyPeriodRange('semana');
+      terminalSelect.value = 'TODAS';
+      metodoSelect.value = 'TODOS';
+      this.loadData();
+    });
+
+    // Alternar Vista Listas / Vista Gráficos
+    document.getElementById('btn-toggle-vista').addEventListener('click', () => {
+      this.toggleVista();
+    });
+
+    // Menú desplegable Exportar (Excel / PDF)
+    const exportMenu = document.getElementById('rep-export-menu');
+    const exportWrapper = document.getElementById('rep-export-wrapper');
+
+    document.getElementById('btn-exportar-menu').addEventListener('click', (e) => {
+      e.stopPropagation();
+      exportMenu.classList.toggle('open');
+    });
+
+    this._outsideClickHandler = (e) => {
+      if (exportWrapper && !exportWrapper.contains(e.target)) {
+        exportMenu.classList.remove('open');
+      }
+    };
+    document.addEventListener('click', this._outsideClickHandler);
+
+    document.getElementById('btn-exportar-excel').addEventListener('click', async () => {
+      exportMenu.classList.remove('open');
+      await this.exportarExcel();
+    });
+
+    document.getElementById('btn-exportar-pdf').addEventListener('click', async () => {
+      exportMenu.classList.remove('open');
+      await this.exportarPDF();
+    });
+  },
+
+  destroy() {
+    this._requestSeq += 1;
+    this.destroyCharts();
+    if (this._outsideClickHandler) {
+      document.removeEventListener('click', this._outsideClickHandler);
+      this._outsideClickHandler = null;
+    }
+  },
+
+  destroyCharts() {
+    Object.values(this.charts).forEach((chart) => {
+      if (chart && typeof chart.destroy === 'function') {
+        chart.destroy();
+      }
+    });
+    this.charts = {};
+  },
+
+  toggleVista() {
+    if (!this.vistaGraficos && typeof Chart === 'undefined') {
+      Toast.warning('Chart.js no está cargado. Verificá vendor/chart.umd.js en index.html.');
+      return;
+    }
+
+    this.vistaGraficos = !this.vistaGraficos;
+    const listasEl = document.getElementById('rep-vista-listas');
+    const graficosEl = document.getElementById('rep-vista-graficos');
+    const toggleBtn = document.getElementById('btn-toggle-vista');
+
+    if (this.vistaGraficos) {
+      listasEl.style.display = 'none';
+      graficosEl.style.display = 'block';
+      toggleBtn.innerHTML = '📋 Ver Listas';
+      if (this.lastData) this.renderCharts(this.lastData);
+    } else {
+      graficosEl.style.display = 'none';
+      listasEl.style.display = 'block';
+      toggleBtn.innerHTML = '📊 Ver Gráficos';
+    }
+  },
+
+  getFiltros() {
+    return {
+      fechaDesde: document.getElementById('rep-desde')?.value || '',
+      fechaHasta: document.getElementById('rep-hasta')?.value || '',
+      terminalId: document.getElementById('rep-terminal')?.value || 'TODAS',
+      metodoPago: document.getElementById('rep-metodo')?.value || 'TODOS',
+    };
+  },
+
+  async loadData() {
+    const reqId = ++this._requestSeq;
+    const btnActualizar = document.getElementById('btn-aplicar-reporte');
+    if (btnActualizar) btnActualizar.disabled = true;
+
+    try {
+      const filtros = this.getFiltros();
+      const data = await window.api.reportes.resumen(filtros);
+      if (reqId !== this._requestSeq || !data.ok) return;
+
+      this.lastData = data;
+      const { kpis, porTerminal, topProductos, porMetodo, inventario, terminales } = data;
+
+      const rangoEl = document.getElementById('rep-rango-texto');
+      if (rangoEl) {
+        const desdeTxt = this._fmtFecha(filtros.fechaDesde, 'Inicio');
+        const hastaTxt = this._fmtFecha(filtros.fechaHasta, 'Hoy');
+        rangoEl.textContent = `${desdeTxt} al ${hastaTxt}`;
+      }
+
+      const termSelect = document.getElementById('rep-terminal');
+      const prevTerm = termSelect.value;
+      termSelect.innerHTML =
+        '<option value="TODAS">Todas las Cajas</option>' +
+        terminales
+          .map(
+            (t) =>
+              `<option value="${App.escapeHtml(t)}" ${t === prevTerm ? 'selected' : ''}>${App.escapeHtml(t)}</option>`
+          )
+          .join('');
+
+      // KPIs de Ingresos por período
+      document.getElementById('rep-total-ventas').textContent = String(kpis.cantidad_ventas);
+      document.getElementById('rep-ingresos-totales').textContent = App.formatCurrency(kpis.facturacion_neta);
+      document.getElementById('rep-promedio-venta').textContent = App.formatCurrency(kpis.ticket_promedio);
+      document.getElementById('rep-venta-minima').textContent = App.formatCurrency(kpis.venta_minima);
+      document.getElementById('rep-venta-maxima').textContent = App.formatCurrency(kpis.venta_maxima);
+
+      const margenPct =
+        kpis.facturacion_neta > 0
+          ? ((kpis.ganancia_neta / kpis.facturacion_neta) * 100).toFixed(1)
+          : '0.0';
+
+      document.getElementById('rep-ganancia-sub').textContent =
+        `Ganancia neta: ${App.formatCurrency(kpis.ganancia_neta)}`;
+      document.getElementById('rep-margen-sub').textContent = `Margen neto: ${margenPct}%`;
+
+      document.getElementById('rep-cmv').textContent = App.formatCurrency(kpis.costo_mercaderia);
+      const gananciaEl = document.getElementById('rep-ganancia');
+      gananciaEl.textContent = App.formatCurrency(kpis.ganancia_neta);
+      gananciaEl.style.color = kpis.ganancia_neta < 0 ? 'var(--danger)' : '#15803d';
+      document.getElementById('rep-stock-valor').textContent = App.formatCurrency(inventario.valor_costo);
+
+      // Tabla Top 10 Productos más vendidos
+      const tbodyProd = document.getElementById('rep-tabla-productos');
+      tbodyProd.innerHTML =
+        topProductos.length === 0
+          ? '<tr><td colspan="5" class="table-empty"><p>Sin productos vendidos en el período</p></td></tr>'
+          : topProductos
+            .map((p, i) => {
+              const gananciaClass = p.ganancia < 0 ? 'text-danger' : 'text-success';
+              return `
+                  <tr>
+                    <td class="font-bold">${i + 1}</td>
+                    <td class="font-bold">${App.escapeHtml(p.producto_nombre)}</td>
+                    <td class="text-right font-bold">${App.formatQty(p.unidades_vendidas)}</td>
+                    <td class="text-right">${App.formatCurrency(p.ingresos)}</td>
+                    <td class="text-right font-bold ${gananciaClass}">${App.formatCurrency(p.ganancia)}</td>
+                  </tr>
+                `;
+            })
+            .join('');
+
+      // Tabla Top 10 Vendedores (Caja)
+      const tbodyTerm = document.getElementById('rep-tabla-terminales');
+      tbodyTerm.innerHTML =
+        porTerminal.length === 0
+          ? '<tr><td colspan="5" class="table-empty"><p>Sin operaciones en el período</p></td></tr>'
+          : porTerminal
+            .map(
+              (t, i) => `
+                  <tr>
+                    <td class="font-bold">${i + 1}</td>
+                    <td class="font-bold">${App.escapeHtml(t.terminal_id)}</td>
+                    <td class="text-right">${t.operaciones}</td>
+                    <td class="text-right">${App.formatCurrency(t.ticket_promedio)}</td>
+                    <td class="text-right font-bold text-primary">${App.formatCurrency(t.total)}</td>
+                  </tr>
+                `
+            )
+            .join('');
+
+      // Tabla Métodos de Pago
+      const tbodyMetodos = document.getElementById('rep-tabla-metodos');
+      tbodyMetodos.innerHTML =
+        porMetodo.length === 0
+          ? '<tr><td colspan="3" class="table-empty"><p>Sin operaciones en el período</p></td></tr>'
+          : porMetodo
+            .map(
+              (m) => `
+                  <tr>
+                    <td class="font-bold">${m.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(m.metodo_pago)}</td>
+                    <td class="text-right">${m.operaciones}</td>
+                    <td class="text-right font-bold">${App.formatCurrency(m.total)}</td>
+                  </tr>
+                `
+            )
+            .join('');
+
+      if (this.vistaGraficos && typeof Chart !== 'undefined') {
+        this.renderCharts(data);
+      }
+    } catch (err) {
+      if (reqId === this._requestSeq) {
+        Toast.error('Error al cargar reportes: ' + err.message);
+      }
+    } finally {
+      if (reqId === this._requestSeq && btnActualizar) {
+        btnActualizar.disabled = false;
+      }
+    }
+  },
+
+  renderCharts(data) {
+    if (typeof Chart === 'undefined') return;
+    this.destroyCharts();
+
+    const { serieTemporal, topProductos, porTerminal, porMetodo } = data;
+    const palette = ['#16a34a', '#2563eb', '#d97706', '#7c3aed', '#0891b2', '#dc2626', '#059669', '#4f46e5', '#ea580c', '#0d9488'];
+
+    // 1. Gráfico Ingresos por período (fechas en formato argentino DD/MM/AAAA)
+    const ctxIngresos = document.getElementById('chart-ingresos-periodo');
+    if (ctxIngresos) {
+      this.charts.ingresos = new Chart(ctxIngresos, {
+        type: 'bar',
+        data: {
+          labels: serieTemporal.length ? serieTemporal.map((s) => this._fmtFecha(s.etiqueta)) : ['Sin datos'],
+          datasets: [
+            {
+              label: 'Ingresos ($)',
+              data: serieTemporal.length ? serieTemporal.map((s) => s.ingresos) : [0],
+              backgroundColor: 'rgba(22, 163, 74, 0.78)',
+              borderColor: '#15803d',
+              borderWidth: 1,
+              borderRadius: 6,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          plugins: {
+            legend: { display: false },
+          },
+          scales: {
+            y: { beginAtZero: true },
+          },
+        },
+      });
+    }
+
+    // 2. Gráfico Top 10 Productos más vendidos (barras horizontales)
+    const ctxProductos = document.getElementById('chart-top-productos');
+    if (ctxProductos) {
+      this.charts.productos = new Chart(ctxProductos, {
+        type: 'bar',
+        data: {
+          labels: topProductos.length
+            ? topProductos.map((p) =>
+              p.producto_nombre.length > 24
+                ? p.producto_nombre.slice(0, 24) + '…'
+                : p.producto_nombre
+            )
+            : ['Sin datos'],
+          datasets: [
+            {
+              label: 'Unidades vendidas',
+              data: topProductos.length ? topProductos.map((p) => p.unidades_vendidas) : [0],
+              backgroundColor: palette,
+              borderRadius: 6,
+            },
+          ],
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          plugins: {
+            legend: { display: false },
+          },
+          scales: {
+            x: { beginAtZero: true },
+          },
+        },
+      });
+    }
+
+    // 3. Gráfico Top 10 Vendedores (Caja)
+    const ctxVendedores = document.getElementById('chart-top-vendedores');
+    if (ctxVendedores) {
+      this.charts.vendedores = new Chart(ctxVendedores, {
+        type: 'bar',
+        data: {
+          labels: porTerminal.length ? porTerminal.map((t) => t.terminal_id) : ['Sin datos'],
+          datasets: [
+            {
+              label: 'Total Facturado ($)',
+              data: porTerminal.length ? porTerminal.map((t) => t.total) : [0],
+              backgroundColor: 'rgba(37, 99, 235, 0.8)',
+              borderColor: '#1d4ed8',
+              borderWidth: 1,
+              borderRadius: 6,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          plugins: {
+            legend: { display: false },
+          },
+          scales: {
+            y: { beginAtZero: true },
+          },
+        },
+      });
+    }
+
+    // 4. Gráfico Métodos de Pago
+    const ctxMetodos = document.getElementById('chart-metodos-pago');
+    if (ctxMetodos) {
+      this.charts.metodos = new Chart(ctxMetodos, {
+        type: 'doughnut',
+        data: {
+          labels: porMetodo.length ? porMetodo.map((m) => m.metodo_pago) : ['Sin datos'],
+          datasets: [
+            {
+              data: porMetodo.length ? porMetodo.map((m) => m.total) : [1],
+              backgroundColor: ['#16a34a', '#2563eb', '#d97706', '#7c3aed'],
+              borderWidth: 2,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          plugins: {
+            legend: { position: 'bottom' },
+          },
+        },
+      });
+    }
+  },
+
+  async exportarExcel() {
+    const btnMenu = document.getElementById('btn-exportar-menu');
+    if (btnMenu) btnMenu.disabled = true;
+    try {
+      const res = await window.api.reportes.exportarExcel(this.getFiltros());
+      if (res.ok) Toast.success('Archivo Excel guardado correctamente.');
+    } catch (err) {
+      Toast.error('Error al exportar Excel: ' + err.message);
+    } finally {
+      if (btnMenu) btnMenu.disabled = false;
+    }
+  },
+
+  async exportarPDF() {
+    if (!this.lastData) {
+      Toast.warning('Esperá a que carguen los datos del reporte.');
+      return;
+    }
+
+    const btnMenu = document.getElementById('btn-exportar-menu');
+    if (btnMenu) btnMenu.disabled = true;
+
+    try {
+      const filtros = this.getFiltros();
+      const { kpis, topProductos, porTerminal, porMetodo } = this.lastData;
+
+      const desdeAR = this._fmtFecha(filtros.fechaDesde, 'Inicio');
+      const hastaAR = this._fmtFecha(filtros.fechaHasta, 'Hoy');
+
+      const kpisHtml = `
+        <div class="kpi-grid">
+          <div class="kpi"><span>Total Ventas</span><strong>${kpis.cantidad_ventas}</strong></div>
+          <div class="kpi"><span>Ingresos Totales</span><strong>${App.formatCurrency(kpis.facturacion_neta)}</strong></div>
+          <div class="kpi"><span>Promedio por Venta</span><strong>${App.formatCurrency(kpis.ticket_promedio)}</strong></div>
+          <div class="kpi"><span>Venta Mínima</span><strong>${App.formatCurrency(kpis.venta_minima)}</strong></div>
+          <div class="kpi"><span>Venta Máxima</span><strong>${App.formatCurrency(kpis.venta_maxima)}</strong></div>
+        </div>
+        <div class="sub-kpis">
+          CMV: <strong>${App.formatCurrency(kpis.costo_mercaderia)}</strong> &nbsp;|&nbsp;
+          Ganancia Neta Real: <strong>${App.formatCurrency(kpis.ganancia_neta)}</strong>
+        </div>
+      `;
+
+      let contenidoHtml = '';
+
+      if (this.vistaGraficos) {
+        const imgIngresos = document.getElementById('chart-ingresos-periodo')?.toDataURL('image/png', 1.0) || '';
+        const imgProductos = document.getElementById('chart-top-productos')?.toDataURL('image/png', 1.0) || '';
+        const imgVendedores = document.getElementById('chart-top-vendedores')?.toDataURL('image/png', 1.0) || '';
+        const imgMetodos = document.getElementById('chart-metodos-pago')?.toDataURL('image/png', 1.0) || '';
+
+        contenidoHtml = `
+          <div class="charts-grid">
+            <div class="chart-box">
+              <h3>Evolución de Ingresos por Período</h3>
+              ${imgIngresos ? `<img src="${imgIngresos}" />` : ''}
+            </div>
+            <div class="chart-box">
+              <h3>Top 10 Productos Más Vendidos</h3>
+              ${imgProductos ? `<img src="${imgProductos}" />` : ''}
+            </div>
+            <div class="chart-box">
+              <h3>Top 10 Vendedores (Caja)</h3>
+              ${imgVendedores ? `<img src="${imgVendedores}" />` : ''}
+            </div>
+            <div class="chart-box">
+              <h3>Distribución por Método de Pago</h3>
+              ${imgMetodos ? `<img src="${imgMetodos}" />` : ''}
+            </div>
+          </div>
+        `;
+      } else {
+        const filasProductos = topProductos.length
+          ? topProductos
+            .map(
+              (p, i) => `
+              <tr>
+                <td>${i + 1}</td>
+                <td>${App.escapeHtml(p.producto_nombre)}</td>
+                <td class="num">${App.formatQty(p.unidades_vendidas)}</td>
+                <td class="num">${App.formatCurrency(p.ingresos)}</td>
+                <td class="num">${App.formatCurrency(p.ganancia)}</td>
+              </tr>`
+            )
+            .join('')
+          : '<tr><td colspan="5">Sin productos vendidos en el período</td></tr>';
+
+        const filasCajas = porTerminal.length
+          ? porTerminal
+            .map(
+              (t, i) => `
+              <tr>
+                <td>${i + 1}</td>
+                <td>${App.escapeHtml(t.terminal_id)}</td>
+                <td class="num">${t.operaciones}</td>
+                <td class="num">${App.formatCurrency(t.ticket_promedio)}</td>
+                <td class="num">${App.formatCurrency(t.total)}</td>
+              </tr>`
+            )
+            .join('')
+          : '<tr><td colspan="5">Sin operaciones en el período</td></tr>';
+
+        const filasMetodos = porMetodo.length
+          ? porMetodo
+            .map(
+              (m) => `
+              <tr>
+                <td>${App.escapeHtml(m.metodo_pago)}</td>
+                <td class="num">${m.operaciones}</td>
+                <td class="num">${App.formatCurrency(m.total)}</td>
+              </tr>`
+            )
+            .join('')
+          : '<tr><td colspan="3">Sin operaciones en el período</td></tr>';
+
+        contenidoHtml = `
+          <h2>Top 10 Productos Más Vendidos</h2>
+          <table>
+            <thead>
+              <tr><th>#</th><th>Producto</th><th class="num">Unid.</th><th class="num">Ingresos</th><th class="num">Ganancia</th></tr>
+            </thead>
+            <tbody>${filasProductos}</tbody>
+          </table>
+
+          <h2>Top 10 Vendedores (Caja)</h2>
+          <table>
+            <thead>
+              <tr><th>#</th><th>Caja / Vendedor</th><th class="num">Ventas</th><th class="num">Promedio</th><th class="num">Total</th></tr>
+            </thead>
+            <tbody>${filasCajas}</tbody>
+          </table>
+
+          <h2>Ingresos por Método de Pago</h2>
+          <table>
+            <thead>
+              <tr><th>Método</th><th class="num">Operaciones</th><th class="num">Total Recaudado</th></tr>
+            </thead>
+            <tbody>${filasMetodos}</tbody>
+          </table>
+        `;
+      }
+
+      const modoLabel = this.vistaGraficos ? 'Gráficos' : 'Listas';
+      const htmlPDF = `
+        <html>
+          <head>
+            <meta charset="utf-8">
+            <title>Reporte de Ventas (${modoLabel})</title>
+            <style>
+              * { box-sizing: border-box; margin: 0; padding: 0; }
+              @page { size: A4; margin: 14mm; }
+              body { font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b; font-size: 12px; }
+              .header { border-bottom: 2px solid #16a34a; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-end; }
+              .header h1 { font-size: 20px; color: #15803d; }
+              .meta { font-size: 11px; color: #475569; text-align: right; }
+              .kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 8px; }
+              .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; }
+              .kpi span { display: block; font-size: 10px; color: #64748b; }
+              .kpi strong { font-size: 13px; color: #0f172a; }
+              .sub-kpis { font-size: 11px; color: #334155; margin-bottom: 14px; padding: 6px 10px; background: #f8fafc; border-radius: 6px; }
+              h2 { font-size: 13px; color: #0f172a; margin: 14px 0 6px 0; }
+              table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+              th { background: #16a34a; color: #fff; text-align: left; padding: 6px 8px; font-size: 11px; }
+              td { padding: 6px 8px; border-bottom: 1px solid #cbd5e1; font-size: 11px; }
+              .num { text-align: right; }
+              .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+              .chart-box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; page-break-inside: avoid; }
+              .chart-box h3 { font-size: 12px; margin-bottom: 8px; color: #0f172a; }
+              .chart-box img { width: 100%; height: auto; display: block; }
+            </style>
+          </head>
+          <body>
+            <div class="header">
+              <div>
+                <h1>Reporte de Ventas y Rentabilidad (${modoLabel})</h1>
+                <div>Período: <strong>${desdeAR}</strong> al <strong>${hastaAR}</strong></div>
+              </div>
+              <div class="meta">
+                <div>Caja: <strong>${App.escapeHtml(filtros.terminalId)}</strong></div>
+                <div>Método: <strong>${App.escapeHtml(filtros.metodoPago)}</strong></div>
+              </div>
+            </div>
+            ${kpisHtml}
+            ${contenidoHtml}
+          </body>
+        </html>
+      `;
+
+      const sufijo = this.vistaGraficos ? 'Graficos' : 'Listas';
+      const desdeArchivo = this._fmtFechaArchivo(filtros.fechaDesde, 'inicio');
+      const hastaArchivo = this._fmtFechaArchivo(filtros.fechaHasta, 'hoy');
+
+      const res = await window.api.impresion.generarPDF({
+        html: htmlPDF,
+        filename: `Reporte_${sufijo}_${desdeArchivo}_a_${hastaArchivo}.pdf`,
+      });
+
+      if (res?.success) Toast.success('Reporte PDF generado correctamente.');
+    } catch (err) {
+      Toast.error('Error al exportar PDF: ' + err.message);
+    } finally {
+      if (btnMenu) btnMenu.disabled = false;
+    }
+  },
+};

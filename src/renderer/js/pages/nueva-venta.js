@@ -13,10 +13,22 @@ window.Pages['nueva-venta'] = {
   uuidOperacionActual: null,
   _lastStockWarnProdId: null,
   _lastStockWarnAt: 0,
+  _unsubscribeCluster: null,
 
   redondearMoneda(valor) {
     const num = Number(valor) || 0;
     return Math.round((num + Number.EPSILON) * 100) / 100;
+  },
+
+  obtenerNombreComprobanteArca(cbteTipo) {
+    const tipo = Number(cbteTipo);
+    if (tipo === 1) return 'FACTURA A';
+    if (tipo === 6) return 'FACTURA B';
+    if (tipo === 11) return 'FACTURA C';
+    if (tipo === 3) return 'NOTA DE CRÉDITO A';
+    if (tipo === 8) return 'NOTA DE CRÉDITO B';
+    if (tipo === 13) return 'NOTA DE CRÉDITO C';
+    return 'FACTURA ELECTRÓNICA';
   },
 
   render() {
@@ -167,6 +179,21 @@ window.Pages['nueva-venta'] = {
       this.refreshClientesSilencioso(),
     ]);
 
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+    if (window.api?.cluster?.onDatosActualizados) {
+      this._unsubscribeCluster = window.api.cluster.onDatosActualizados((entity) => {
+        if (['productos', 'ventas', 'compras', 'all'].includes(entity)) {
+          this.refreshProductosSilencioso();
+        }
+        if (['clientes', 'all'].includes(entity)) {
+          this.refreshClientesSilencioso();
+        }
+      });
+    }
+
     const searchInput = document.getElementById('pos-search-input');
     this._searchTimeout = null;
     searchInput.addEventListener('input', (e) => {
@@ -288,6 +315,50 @@ window.Pages['nueva-venta'] = {
     return prod || null;
   },
 
+  sincronizarCarritoConCatalogo() {
+    if (this.cart.length === 0) return;
+
+    let huboCambios = false;
+    const nuevoCarrito = [];
+
+    for (const item of this.cart) {
+      const liveProd = this.allProductos.find((p) => p.id === item.producto_id);
+      if (!liveProd) {
+        huboCambios = true;
+        continue;
+      }
+
+      const stockLive = parseFloat(liveProd.stock) || 0;
+      const precioLive = this.redondearMoneda(parseFloat(liveProd.precio_venta));
+
+      if (stockLive <= 0) {
+        huboCambios = true;
+        Toast.warning(`"${liveProd.nombre}" se quedó sin stock en otra caja y fue quitado del carrito.`);
+        continue;
+      }
+
+      if (item.stock_disponible !== stockLive || item.precio_unitario !== precioLive || item.nombre !== liveProd.nombre) {
+        huboCambios = true;
+        item.stock_disponible = stockLive;
+        item.precio_unitario = precioLive;
+        item.nombre = liveProd.nombre;
+        if (item.cantidad > stockLive) {
+          item.cantidad = stockLive;
+          Toast.warning(`Stock actualizado para "${liveProd.nombre}": máximo ${App.formatQty(stockLive)}.`);
+        }
+      }
+
+      nuevoCarrito.push(item);
+    }
+
+    if (huboCambios) {
+      this.cart = nuevoCarrito;
+      if (document.getElementById('pos-cart-items')) {
+        this.renderCart();
+      }
+    }
+  },
+
   async refreshProductosSilencioso() {
     try {
       const res = await window.api.productos.listar({});
@@ -301,6 +372,7 @@ window.Pages['nueva-venta'] = {
         )
         : [...this.allProductos];
       this.renderProductList();
+      this.sincronizarCarritoConCatalogo();
     } catch (e) {
       Toast.error('Error al cargar productos: ' + e.message);
     }
@@ -318,6 +390,10 @@ window.Pages['nueva-venta'] = {
 
   destroy() {
     clearTimeout(this._searchTimeout);
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.stop();
     }
@@ -686,7 +762,7 @@ window.Pages['nueva-venta'] = {
           ${itemsTableHTML}
 
           <!-- Bloque 1: Pago, Ajustes y Totales -->
-          <div style="display:grid; grid-template-columns:1.15fr 1fr; gap:16px; padding:14px 16px; border-radius:10px; border:1px solid #cbd5e1; background:var(--bg); margin-bottom:14px;">
+          <div style="display:grid; grid-template-columns:1.15fr 1fr; gap:16px; padding:14px 16px; border-radius:10px; border:1px solid #cbd5e1; background:var(--bg); margin-bottom:12px;">
             <div style="display:flex; flex-direction:column; gap:12px;">
               <div>
                 <label class="form-label" style="margin-bottom:6px; display:block;">Medio de Pago</label>
@@ -733,35 +809,41 @@ window.Pages['nueva-venta'] = {
             </div>
           </div>
 
-          <!-- Bloque 2: Cliente y Facturación ARCA -->
-          <div style="padding:14px 16px; border-radius:10px; border:1px solid #cbd5e1; background:var(--bg); display:flex; flex-direction:column; gap:12px;">
-            <div style="display:grid; grid-template-columns:1.2fr 0.8fr 1fr; gap:10px;">
-              <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">Cliente (Opcional)</label>
-                <select id="modal-cliente-id" class="form-select">
-                  <option value="">Consumidor Final</option>
-                  ${clientesOptions}
-                </select>
-              </div>
-              <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">CUIT / DNI (ARCA)</label>
-                <input type="text" id="modal-doc-nro" class="form-input" placeholder="0 = Cons. Final" inputmode="numeric" maxlength="11">
-              </div>
-              <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">Condición IVA</label>
-                <select id="modal-condicion-iva" class="form-select">
-                  <option value="5">Consumidor Final (5)</option>
-                  <option value="6">Monotributo (6)</option>
-                  <option value="1">Resp. Inscripto (1)</option>
-                  <option value="4">Sujeto Exento (4)</option>
-                  <option value="13">Monotrib. Social (13)</option>
-                </select>
-              </div>
-            </div>
-            <div style="display:flex; align-items:center; padding-top:2px;">
+          <!-- Bloque 2: Facturación ARCA + Datos opcionales de Cliente colapsados por defecto -->
+          <div style="padding:12px 16px; border-radius:10px; border:1px solid #cbd5e1; background:var(--bg); display:flex; flex-direction:column; gap:12px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:700; font-size:13.5px;">
                 <input type="checkbox" id="modal-emitir-arca"> Emitir Factura Electrónica ARCA
               </label>
+              <button type="button" id="btn-toggle-cliente-arca" class="btn btn-secondary btn-sm" style="font-weight:600;">
+                + Agregar cliente / CUIT (Opcional)
+              </button>
+            </div>
+
+            <div id="bloque-cliente-arca" class="hidden" style="padding-top:10px; border-top:1px dashed #cbd5e1;">
+              <div style="display:grid; grid-template-columns:1.2fr 0.8fr 1fr; gap:10px;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">Cliente (Opcional)</label>
+                  <select id="modal-cliente-id" class="form-select">
+                    <option value="">Consumidor Final</option>
+                    ${clientesOptions}
+                  </select>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">CUIT / DNI (ARCA)</label>
+                  <input type="text" id="modal-doc-nro" class="form-input" placeholder="0 = Cons. Final" inputmode="numeric" maxlength="11">
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label class="form-label">Condición IVA</label>
+                  <select id="modal-condicion-iva" class="form-select">
+                    <option value="5">Consumidor Final (5)</option>
+                    <option value="6">Monotributo (6)</option>
+                    <option value="1">Resp. Inscripto (1)</option>
+                    <option value="4">Sujeto Exento (4)</option>
+                    <option value="13">Monotrib. Social (13)</option>
+                  </select>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -773,6 +855,33 @@ window.Pages['nueva-venta'] = {
         const btnTransf = overlay.querySelector('#modal-pay-transferencia');
         const inputInteres = overlay.querySelector('#modal-interes');
         const inputDescuento = overlay.querySelector('#modal-descuento');
+        const btnToggleCliente = overlay.querySelector('#btn-toggle-cliente-arca');
+        const bloqueCliente = overlay.querySelector('#bloque-cliente-arca');
+        const selectCliente = overlay.querySelector('#modal-cliente-id');
+        const inputDoc = overlay.querySelector('#modal-doc-nro');
+        const selectCondIva = overlay.querySelector('#modal-condicion-iva');
+
+        const setPanelClienteAbierto = (abierto) => {
+          if (!bloqueCliente || !btnToggleCliente) return;
+          bloqueCliente.classList.toggle('hidden', !abierto);
+          btnToggleCliente.textContent = abierto
+            ? '− Ocultar datos de cliente'
+            : '+ Agregar cliente / CUIT (Opcional)';
+
+          if (!abierto) {
+            if (selectCliente) selectCliente.value = '';
+            if (inputDoc) inputDoc.value = '';
+            if (selectCondIva) selectCondIva.value = '5';
+          }
+        };
+
+        btnToggleCliente?.addEventListener('click', () => {
+          const estaCerrado = bloqueCliente?.classList.contains('hidden');
+          setPanelClienteAbierto(Boolean(estaCerrado));
+          if (estaCerrado) {
+            inputDoc?.focus();
+          }
+        });
 
         const actualizarDesgloseModal = () => {
           const t = this.calcularTotales();
@@ -821,10 +930,6 @@ window.Pages['nueva-venta'] = {
           actualizarDesgloseModal();
         });
 
-        const selectCliente = overlay.querySelector('#modal-cliente-id');
-        const inputDoc = overlay.querySelector('#modal-doc-nro');
-        const selectCondIva = overlay.querySelector('#modal-condicion-iva');
-
         const sincronizarCondicionDesdeDoc = (rawVal) => {
           const limpio = String(rawVal || '').replace(/\D/g, '');
           if (limpio.length === 11) {
@@ -854,21 +959,34 @@ window.Pages['nueva-venta'] = {
             inputDoc.value = String(docCliente).replace(/\D/g, '').slice(0, 11);
             sincronizarCondicionDesdeDoc(inputDoc.value);
           }
+          const condCli = Number(cli?.condicion_iva);
+          if (selectCondIva && [1, 4, 5, 6, 13].includes(condCli)) {
+            selectCondIva.value = String(condCli);
+          }
         });
       },
       onSave: async () => {
         try {
-          Modal.setLoading(true);
-
           const totalesConfirmados = this.calcularTotales();
           const clienteIdRaw = document.getElementById('modal-cliente-id')?.value || '';
           const clienteId = clienteIdRaw ? Number(clienteIdRaw) : null;
           const docNroRaw = (document.getElementById('modal-doc-nro')?.value || '').replace(/\D/g, '');
           const emitirArca = Boolean(document.getElementById('modal-emitir-arca')?.checked);
 
+          if (emitirArca && totalesConfirmados.totalFinal >= 10000000 && (!docNroRaw || docNroRaw === '0')) {
+            const bloqueCliente = document.getElementById('bloque-cliente-arca');
+            const btnToggle = document.getElementById('btn-toggle-cliente-arca');
+            if (bloqueCliente?.classList.contains('hidden')) {
+              bloqueCliente.classList.remove('hidden');
+              if (btnToggle) btnToggle.textContent = '− Ocultar datos de cliente';
+            }
+            document.getElementById('modal-doc-nro')?.focus();
+            Toast.warning('Para facturas ARCA de $10.000.000 o más es obligatorio ingresar DNI o CUIT.');
+            return;
+          }
+
           if (docNroRaw && docNroRaw !== '0' && docNroRaw.length !== 7 && docNroRaw.length !== 8 && docNroRaw.length !== 11) {
-            Modal.setLoading(false);
-            Toast.warning('El DNI debe tener 7 u 8 dígitos, o el CUIT 11 dígitos (o dejalo vacío / 0 para Consumidor Final).');
+            Toast.warning('El DNI debe tener 7 u 8 dígitos, o el CUIT/CUIL 11 dígitos (o dejalo vacío / 0 para Consumidor Final).');
             return;
           }
 
@@ -879,6 +997,13 @@ window.Pages['nueva-venta'] = {
           const condicionIvaSeleccionada =
             Number(document.getElementById('modal-condicion-iva')?.value) ||
             (docTipo === 80 ? 6 : 5);
+
+          if (emitirArca && [1, 6, 13].includes(condicionIvaSeleccionada) && docNroRaw.length !== 11) {
+            Toast.warning('Para facturar en ARCA a Responsable Inscripto o Monotributo debés ingresar un CUIT válido de 11 dígitos.');
+            return;
+          }
+
+          Modal.setLoading(true);
 
           const ventaData = {
             uuid_operacion: this.uuidOperacionActual,
@@ -932,7 +1057,7 @@ window.Pages['nueva-venta'] = {
   async mostrarComprobante(ventaId) {
     try {
       const data = await window.api.ventas.comprobante(ventaId);
-      const { venta, items, nombreNegocio, fechaStr, totales, facturaArca } = data;
+      const { venta, items, nombreNegocio, negocioCuit, negocioCondicionIva, fechaStr, totales, facturaArca } = data;
 
       const itemsHTML = items
         .map(
@@ -978,18 +1103,31 @@ window.Pages['nueva-venta'] = {
           </div>
         </div>`;
 
+      const nombreComprobanteArca = facturaArca
+        ? this.obtenerNombreComprobanteArca(facturaArca.cbte_tipo)
+        : '';
+
       const arcaHTML = facturaArca
         ? `
           <div style="margin-top:14px; padding-top:12px; border-top:1px solid #94a3b8; display:flex; align-items:center; justify-content:space-between; gap:12px;">
             <div style="font-size:11px; line-height:1.5;">
-              <div><strong>FACTURA ELECTRÓNICA ARCA (Cód. ${facturaArca.cbte_tipo})</strong></div>
+              <div><strong>${nombreComprobanteArca} ARCA (Cód. ${String(facturaArca.cbte_tipo).padStart(3, '0')})</strong></div>
               <div>PV ${String(facturaArca.pto_vta).padStart(4, '0')} - N° ${String(facturaArca.cbte_nro).padStart(8, '0')}</div>
-              <div><strong>CAE:</strong> ${facturaArca.cae}</div>
-              <div><strong>Vto. CAE:</strong> ${facturaArca.cae_vto}</div>
+              <div><strong>CAE:</strong> ${App.escapeHtml(facturaArca.cae)}</div>
+              <div><strong>Vto. CAE:</strong> ${App.escapeHtml(facturaArca.cae_vto)}</div>
             </div>
             <img src="${facturaArca.qr_url}" alt="QR ARCA" style="width:92px; height:92px;" />
           </div>
         `
+        : '';
+
+      const emisorFiscalHTML = negocioCuit
+        ? `<div style="font-size:11px; color:#64748b; margin-bottom:4px;">CUIT: ${App.escapeHtml(negocioCuit)} · ${App.escapeHtml(negocioCondicionIva || '')}</div>`
+        : '';
+
+      const docReceptor = String(venta.cliente_doc_nro || '').replace(/\D/g, '');
+      const docReceptorHTML = docReceptor && docReceptor !== '0'
+        ? ` (${docReceptor.length === 11 ? 'CUIT' : 'DNI'}: ${App.escapeHtml(docReceptor)})`
         : '';
 
       const metodoPagoLabel = venta.metodo_pago === 'Efectivo' ? '💵 Efectivo' : '📱 Transferencia';
@@ -998,6 +1136,7 @@ window.Pages['nueva-venta'] = {
         <div class="comprobante">
           <div class="comprobante-header">
             <div class="comprobante-negocio">${App.escapeHtml(nombreNegocio)}</div>
+            ${emisorFiscalHTML}
             <div class="comprobante-info">
               <span>Comprobante N° <strong>${venta.id}</strong> (${App.escapeHtml(venta.terminal_id || 'CAJA')})</span>
               <span>${fechaStr}</span>
@@ -1005,7 +1144,7 @@ window.Pages['nueva-venta'] = {
           </div>
 
           <div class="comprobante-meta">
-            <span>Cliente: <strong>${App.escapeHtml(venta.cliente_nombre || 'Consumidor Final')}</strong></span>
+            <span>Cliente: <strong>${App.escapeHtml(venta.cliente_nombre || 'Consumidor Final')}${docReceptorHTML}</strong></span>
             <span>Pago: <strong>${metodoPagoLabel}</strong></span>
           </div>
 
@@ -1068,7 +1207,7 @@ window.Pages['nueva-venta'] = {
             btn.disabled = true;
             try {
               const resultado = await window.api.impresion.imprimir({ html: htmlImpresion });
-              if (!resultado.success && resultado.error) {
+              if (!resultado.success && !resultado.canceled && resultado.error) {
                 Toast.error('No se pudo imprimir: ' + resultado.error);
               }
             } catch (error) {
@@ -1086,6 +1225,9 @@ window.Pages['nueva-venta'] = {
               const res = await window.api.arca.emitirFactura({ ventaId: venta.id });
               if (res.ok) {
                 Toast.success(`Factura ARCA autorizada (CAE: ${res.factura.cae})`);
+                if (document.getElementById('historial-tbody') && window.Pages.historial?.loadData) {
+                  window.Pages.historial.loadData(false);
+                }
                 await this.mostrarComprobante(venta.id);
               } else {
                 Toast.error(res.error);

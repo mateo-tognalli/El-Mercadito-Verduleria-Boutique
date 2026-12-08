@@ -10,6 +10,7 @@ window.Pages.productos = {
   filtros: {},
   pagina: 1,
   limite: 50,
+  _searchTimeout: null,
 
   parseStockDecimal(val, fallback = 0) {
     if (val === '' || val === null || val === undefined) return fallback;
@@ -115,21 +116,22 @@ window.Pages.productos = {
 
   async init() {
     const isAdmin = App.isAdmin();
+    this.filtros = {};
+    this.pagina = 1;
 
     try {
       const provRes = await window.api.proveedores.listar({});
       this.proveedoresList = provRes.items || provRes || [];
-    } catch (e) {
+    } catch {
       this.proveedoresList = [];
     }
 
     await this.loadData();
 
-    let searchTimeout;
     const searchInput = document.getElementById('search-productos');
     searchInput.addEventListener('input', (e) => {
-      clearTimeout(searchTimeout);
-      searchTimeout = setTimeout(() => this.loadData({ ...this.filtros, busqueda: e.target.value }, true), 300);
+      clearTimeout(this._searchTimeout);
+      this._searchTimeout = setTimeout(() => this.loadData({ ...this.filtros, busqueda: e.target.value }, true), 300);
     });
 
     if (typeof BarcodeScanner !== 'undefined') {
@@ -168,6 +170,7 @@ window.Pages.productos = {
   },
 
   destroy() {
+    clearTimeout(this._searchTimeout);
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.stop();
     }
@@ -188,12 +191,16 @@ window.Pages.productos = {
       });
       const productos = resultado.items;
       const tbody = document.getElementById('productos-tbody');
+      const pagEl = document.getElementById('productos-pagination');
+      if (!tbody) return;
 
-      document.getElementById('productos-pagination').innerHTML = App.paginationHTML(resultado);
-      App.bindPagination('productos-pagination', (accion) => {
-        this.pagina += accion === 'next' ? 1 : -1;
-        this.loadData();
-      });
+      if (pagEl) {
+        pagEl.innerHTML = App.paginationHTML(resultado);
+        App.bindPagination('productos-pagination', (accion) => {
+          this.pagina += accion === 'next' ? 1 : -1;
+          this.loadData();
+        });
+      }
 
       if (productos.length === 0) {
         tbody.innerHTML = `<tr><td colspan="${colCount}" class="table-empty"><p>No se encontraron productos</p></td></tr>`;
@@ -316,11 +323,11 @@ window.Pages.productos = {
         <div class="form-row-3">
           <div class="form-group">
             <label class="form-label">Costo</label>
-            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="100" min="0" inputmode="decimal">
+            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="0.01" min="0" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Precio Venta (Final)</label>
-            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="100" min="0" inputmode="decimal">
+            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="0.01" min="0" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Alícuota IVA</label>
@@ -338,20 +345,22 @@ window.Pages.productos = {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Stock Actual (unidades o kg)</label>
-            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="1" min="0" inputmode="decimal">
+            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="any" min="0" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Stock Mínimo (alerta)</label>
-            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="1" min="0" inputmode="decimal">
+            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="any" min="0" inputmode="decimal">
           </div>
         </div>
       `,
       saveText: id ? 'Actualizar' : 'Crear Producto',
       onSave: async () => {
+        const rawCosto = document.getElementById('form-costo').value;
+        const rawPrecio = document.getElementById('form-precio').value;
         const rawStock = document.getElementById('form-stock').value;
         const rawStockMin = document.getElementById('form-stock-min').value;
-        const costoNum = parseFloat(document.getElementById('form-costo').value) || 0;
-        const precioNum = parseFloat(document.getElementById('form-precio').value) || 0;
+        const costoNum = parseFloat(rawCosto) || 0;
+        const precioNum = parseFloat(rawPrecio) || 0;
 
         if (costoNum < 0 || precioNum < 0) {
           Toast.warning('Los importes de costo y precio no pueden ser negativos.');
@@ -361,8 +370,8 @@ window.Pages.productos = {
         const formData = {
           codigo_barras: document.getElementById('form-codigo').value.trim(),
           nombre: document.getElementById('form-nombre').value.trim(),
-          costo: document.getElementById('form-costo').value,
-          precio_venta: document.getElementById('form-precio').value,
+          costo: rawCosto === '' ? '0' : rawCosto,
+          precio_venta: rawPrecio === '' ? '0' : rawPrecio,
           alicuota_iva: document.getElementById('form-iva').value,
           stock: rawStock === '' ? '0' : String(this.parseStockDecimal(rawStock, 0)),
           stock_minimo: rawStockMin === '' ? '0' : String(this.parseStockDecimal(rawStockMin, 0)),

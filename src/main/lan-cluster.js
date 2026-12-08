@@ -13,6 +13,7 @@ const CLUSTER_MAGIC = 'EL_MERCADITO_CLUSTER_V2';
 const HEARTBEAT_INTERVAL_MS = 1000;
 const FAILOVER_TIMEOUT_MS = 3500;
 const SYNC_INTERVAL_MS = 4000;
+const AUTO_INCREMENT_STEP = 10;
 
 const REPLICATED_TABLES = [
   { name: 'usuarios', pk: 'id' },
@@ -45,6 +46,11 @@ function subtractSecondsFromMysqlTimestamp(tsString, seconds = 5) {
   return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
 }
 
+function computeDefaultOffset(nodeId) {
+  const hash = crypto.createHash('sha256').update(String(nodeId)).digest();
+  return (hash.readUInt16BE(0) % AUTO_INCREMENT_STEP) + 1;
+}
+
 class LanClusterManager extends EventEmitter {
   constructor() {
     super();
@@ -66,6 +72,7 @@ class LanClusterManager extends EventEmitter {
     this._pendingSync = false;
     this._dataVersionDirty = true;
     this._lastVersionCheck = 0;
+    this._monitorConn = null;
     this.electionCandidates = new Map();
     this.syncWatermarks = {};
     this.syncMaxIds = {};
@@ -80,14 +87,22 @@ class LanClusterManager extends EventEmitter {
     if (fs.existsSync(this.configPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
-        if (parsed.nodeId && parsed.terminalName) return parsed;
+        if (parsed.nodeId && parsed.terminalName) {
+          if (!Number.isInteger(parsed.autoIncrementOffset) || parsed.autoIncrementOffset < 1 || parsed.autoIncrementOffset > AUTO_INCREMENT_STEP) {
+            parsed.autoIncrementOffset = computeDefaultOffset(parsed.nodeId);
+            fs.writeFileSync(this.configPath, JSON.stringify(parsed, null, 2), 'utf8');
+          }
+          return parsed;
+        }
       } catch { }
     }
+    const nodeId = crypto.randomUUID();
     const shortId = crypto.randomBytes(2).toString('hex').toUpperCase();
     const identity = {
-      nodeId: crypto.randomUUID(),
+      nodeId,
       terminalName: `CAJA-${shortId}`,
       ptoVtaArca: 1,
+      autoIncrementOffset: computeDefaultOffset(nodeId),
       createdAt: Date.now()
     };
     fs.writeFileSync(this.configPath, JSON.stringify(identity, null, 2), 'utf8');
@@ -106,6 +121,25 @@ class LanClusterManager extends EventEmitter {
     }
     fs.writeFileSync(this.configPath, JSON.stringify(this.nodeIdentity, null, 2), 'utf8');
     return this.nodeIdentity;
+  }
+
+  async configureLocalAutoIncrement() {
+    let conn;
+    try {
+      conn = await mysql.createConnection({
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword
+      });
+      const offset = Number(this.nodeIdentity.autoIncrementOffset) || 1;
+      await conn.query(`SET GLOBAL auto_increment_increment = ${AUTO_INCREMENT_STEP}`);
+      await conn.query(`SET GLOBAL auto_increment_offset = ${offset}`);
+    } catch (err) {
+      console.warn('[LAN-CLUSTER] No se pudo configurar auto_increment_offset local:', err.message);
+    } finally {
+      if (conn) await conn.end().catch(() => { });
+    }
   }
 
   getLocalLanIPs() {
@@ -188,6 +222,8 @@ class LanClusterManager extends EventEmitter {
 
     // 1. Iniciar MySQL local (Host si somos Master, o Réplica Caliente si somos Slave)
     await mysqlEmbedded.start();
+    await this.configureLocalAutoIncrement();
+
     if (this.bootstrapSchemaCallback) {
       await this.bootstrapSchemaCallback({
         host: '127.0.0.1',
@@ -492,21 +528,35 @@ class LanClusterManager extends EventEmitter {
     }
   }
 
+  async getMonitorConnection() {
+    if (this._monitorConn) {
+      try {
+        await this._monitorConn.ping();
+        return this._monitorConn;
+      } catch {
+        try { await this._monitorConn.end(); } catch { }
+        this._monitorConn = null;
+      }
+    }
+
+    this._monitorConn = await mysql.createConnection({
+      host: '127.0.0.1',
+      port: mysqlEmbedded.port,
+      user: mysqlEmbedded.rootUser,
+      password: mysqlEmbedded.rootPassword,
+      database: mysqlEmbedded.dbName
+    });
+    return this._monitorConn;
+  }
+
   async computeLocalDataVersion(force = false) {
     const now = Date.now();
     if (!force && !this._dataVersionDirty && now - this._lastVersionCheck < 10000) {
       return this.dataVersion;
     }
 
-    let conn;
     try {
-      conn = await mysql.createConnection({
-        host: '127.0.0.1',
-        port: mysqlEmbedded.port,
-        user: mysqlEmbedded.rootUser,
-        password: mysqlEmbedded.rootPassword,
-        database: mysqlEmbedded.dbName
-      });
+      const conn = await this.getMonitorConnection();
       const [[row]] = await conn.query(`
         SELECT
           (
@@ -532,9 +582,11 @@ class LanClusterManager extends EventEmitter {
       this._lastVersionCheck = now;
       return Number(row?.version || 0);
     } catch {
+      if (this._monitorConn) {
+        try { await this._monitorConn.end(); } catch { }
+        this._monitorConn = null;
+      }
       return this.dataVersion;
-    } finally {
-      if (conn) await conn.end();
     }
   }
 
@@ -683,6 +735,7 @@ class LanClusterManager extends EventEmitter {
       nodeId: this.nodeIdentity.nodeId,
       terminalName: this.nodeIdentity.terminalName,
       ptoVtaArca: this.nodeIdentity.ptoVtaArca,
+      autoIncrementOffset: this.nodeIdentity.autoIncrementOffset,
       role: this.role,
       epoch: this.epoch,
       localIp: this.getPrimaryLocalIp(),
@@ -695,6 +748,10 @@ class LanClusterManager extends EventEmitter {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     if (this.syncTimer) clearInterval(this.syncTimer);
+    if (this._monitorConn) {
+      try { await this._monitorConn.end(); } catch { }
+      this._monitorConn = null;
+    }
     if (this.socket) {
       try {
         this.socket.close();

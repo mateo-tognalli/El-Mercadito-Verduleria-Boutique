@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS ventas (
   cliente_id INT NULL,
   cliente_doc_tipo INT NOT NULL DEFAULT 99,
   cliente_doc_nro VARCHAR(20) NOT NULL DEFAULT '0',
+  cliente_condicion_iva INT NULL DEFAULT 5,
   metodo_pago VARCHAR(40) NOT NULL DEFAULT 'Efectivo',
   subtotal DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   interes_pct DECIMAL(5, 2) NOT NULL DEFAULT 0.00,

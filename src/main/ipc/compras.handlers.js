@@ -2,9 +2,11 @@ const { ipcMain } = require('electron');
 const crypto = require('crypto');
 const { query, withTransaction, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
+const { requireAdmin } = require('./auth.handlers');
 
 function registerComprasHandlers() {
   ipcMain.handle('compras:listar', async (_event, filtros = {}) => {
+    requireAdmin();
     const params = [];
     const conditions = [];
 
@@ -38,6 +40,7 @@ function registerComprasHandlers() {
   });
 
   ipcMain.handle('compras:obtener', async (_event, id) => {
+    requireAdmin();
     const [cabecera] = await query('SELECT * FROM v_compras WHERE id = ?', [id]);
     if (cabecera.length === 0) throw new Error('Compra no encontrada.');
 
@@ -53,6 +56,7 @@ function registerComprasHandlers() {
   });
 
   ipcMain.handle('compras:crear', async (_event, data) => {
+    requireAdmin();
     const { uuid_operacion, proveedor_id, observaciones, items } = data;
     if (!proveedor_id) throw new Error('El proveedor es requerido.');
     if (!Array.isArray(items) || items.length === 0) throw new Error('Debe agregar al menos un ítem.');
@@ -66,7 +70,7 @@ function registerComprasHandlers() {
       }
       total += Number(item.cantidad) * Number(item.costo_unitario);
     }
-    total = Number(total.toFixed(2));
+    total = Math.round((total + Number.EPSILON) * 100) / 100;
 
     const opUuid = uuid_operacion || crypto.randomUUID();
     const terminalId = cluster.nodeIdentity.terminalName;
@@ -75,7 +79,6 @@ function registerComprasHandlers() {
     let result;
     try {
       result = await withTransaction(async (conn) => {
-        // Idempotencia ante reintentos de failover
         const [existing] = await conn.query(
           'SELECT id, total FROM compras WHERE uuid_operacion = ? LIMIT 1',
           [opUuid]
@@ -84,7 +87,14 @@ function registerComprasHandlers() {
           return { id: existing[0].id, total: Number(existing[0].total), success: true, duplicadoEvitado: true };
         }
 
-        // Bloqueo ordenado en productos para evitar deadlocks con ventas concurrentes
+        const [provRows] = await conn.query(
+          'SELECT id, deleted_at FROM proveedores WHERE id = ? LIMIT 1',
+          [proveedor_id]
+        );
+        if (!provRows[0] || provRows[0].deleted_at) {
+          throw new Error('El proveedor seleccionado no existe o fue eliminado.');
+        }
+
         for (const item of sortedItems) {
           const [prodRows] = await conn.query(
             'SELECT id, deleted_at FROM productos WHERE id = ? FOR UPDATE',

@@ -1,10 +1,17 @@
-const { ipcMain } = require('electron');
+const { app, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
 const Afip = require('@afipsdk/afip.js');
 const QRCode = require('qrcode');
 const { query } = require('../database');
 const cluster = require('../lan-cluster');
+const { decryptSecret } = require('../utils/secrets');
 
 const ventasEnProcesoArca = new Set();
+const colasPorPuntoVenta = new Map();
+
+const CONDICIONES_IVA_VALIDAS = new Set([1, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16]);
+const CONDICIONES_FACTURA_A = new Set([1, 6, 13, 16]);
 
 function redondearMoneda(valor) {
   const num = Number(valor) || 0;
@@ -47,8 +54,135 @@ function mapearIdAlicuotaAfip(alicuota) {
   return { id: 5, tasa: 21 };
 }
 
+function ejecutarEnColaPtoVta(claveCola, tareaFn) {
+  const previa = colasPorPuntoVenta.get(claveCola) || Promise.resolve();
+  const actual = previa
+    .catch(() => { })
+    .then(() => tareaFn());
+
+  colasPorPuntoVenta.set(claveCola, actual);
+  actual.finally(() => {
+    if (colasPorPuntoVenta.get(claveCola) === actual) {
+      colasPorPuntoVenta.delete(claveCola);
+    }
+  });
+
+  return actual;
+}
+
+function formatearErrorArca(err) {
+  const msg = String(err?.message || 'Error desconocido en ARCA');
+  const dataStr = err?.data ? JSON.stringify(err.data) : '';
+  const combinado = `${msg} ${dataStr}`;
+
+  if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up/i.test(combinado)) {
+    return 'No se pudo conectar con los servidores de ARCA/AfipSDK. Verificá la conexión a internet e intentá nuevamente desde el comprobante.';
+  }
+  if (/401|Unauthorized|access_token/i.test(combinado)) {
+    return 'ARCA/AfipSDK rechazó la autenticación (Access Token inválido o faltante en Configuración -> ARCA).';
+  }
+  if (/10016|CbteFch/i.test(combinado)) {
+    return `Fecha de comprobante rechazada por ARCA (verificá que la hora y fecha de Windows estén sincronizadas). Detalle: ${msg}`;
+  }
+  if (/10048/i.test(combinado)) {
+    return `ARCA informó diferencia de redondeo en importes gravados/IVA. Detalle: ${msg}`;
+  }
+  if (/10242|10243|CondicionIVAReceptor/i.test(combinado)) {
+    return `La condición frente al IVA del receptor no coincide con el tipo de comprobante o documento ingresado. Detalle: ${msg}`;
+  }
+
+  return dataStr ? `Error ARCA: ${msg} (${dataStr})` : `Error ARCA: ${msg}`;
+}
+
+function obtenerCarpetaTrabajoArca() {
+  const dir = path.join(app.getPath('userData'), 'arca-cache');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch { }
+  return dir;
+}
+
+function resolverDatosFiscalesReceptor({ venta, esMonotributo, cbteTipoForzado }) {
+  const docNroStr = String(venta.cliente_doc_nro || '0').replace(/\D/g, '');
+  const docTipoGuardado = Number(venta.cliente_doc_tipo) || 99;
+  const docNro = Number(docNroStr) || 0;
+
+  let docTipo = 99;
+  if (docNro === 0) {
+    docTipo = 99;
+  } else if (docNroStr.length === 11) {
+    docTipo = docTipoGuardado === 86 ? 86 : 80;
+  } else if (docNroStr.length === 7 || docNroStr.length === 8) {
+    docTipo = 96;
+  } else {
+    return {
+      error: 'El documento del receptor es inválido: debe ser DNI (7 u 8 dígitos) o CUIT/CUIL (11 dígitos).',
+    };
+  }
+
+  const condGuardada = Number(venta.cliente_condicion_iva);
+  let condicionIvaReceptor;
+
+  if (docTipo === 99 || docNro === 0) {
+    if (CONDICIONES_FACTURA_A.has(condGuardada)) {
+      return {
+        error: 'Para facturar a Responsable Inscripto o Monotributo debés ingresar el CUIT (11 dígitos) del cliente.',
+      };
+    }
+    condicionIvaReceptor = 5;
+  } else if (docTipo === 96) {
+    if (CONDICIONES_FACTURA_A.has(condGuardada)) {
+      return {
+        error: 'Los clientes Responsables Inscriptos o Monotributistas deben identificarse con CUIT (11 dígitos), no con DNI.',
+      };
+    }
+    condicionIvaReceptor = CONDICIONES_IVA_VALIDAS.has(condGuardada) ? condGuardada : 5;
+  } else {
+    condicionIvaReceptor = CONDICIONES_IVA_VALIDAS.has(condGuardada) ? condGuardada : 6;
+  }
+
+  const forzado = Number(cbteTipoForzado) || 0;
+  let cbteTipo;
+
+  if (esMonotributo) {
+    if (forzado && forzado !== 11) {
+      return { error: 'Un emisor Monotributista solo puede emitir Factura C (Código 11).' };
+    }
+    cbteTipo = 11;
+  } else {
+    if (forzado) {
+      if (forzado !== 1 && forzado !== 6) {
+        return { error: 'Tipo de comprobante no soportado para Responsable Inscripto (solo Factura A o B).' };
+      }
+      cbteTipo = forzado;
+    } else {
+      cbteTipo = CONDICIONES_FACTURA_A.has(condicionIvaReceptor) ? 1 : 6;
+    }
+
+    if (cbteTipo === 1) {
+      if (docTipo !== 80 || docNroStr.length !== 11) {
+        return { error: 'Para emitir Factura A el receptor debe tener un CUIT válido de 11 dígitos.' };
+      }
+      if (!CONDICIONES_FACTURA_A.has(condicionIvaReceptor)) {
+        return { error: 'La Factura A solo aplica a receptores Responsables Inscriptos o Monotributistas.' };
+      }
+    }
+
+    if (cbteTipo === 6 && CONDICIONES_FACTURA_A.has(condicionIvaReceptor)) {
+      return { error: 'Para un receptor Responsable Inscripto o Monotributista corresponde emitir Factura A, no Factura B.' };
+    }
+  }
+
+  return {
+    docTipo,
+    docNro,
+    condicionIvaReceptor,
+    cbteTipo,
+  };
+}
+
 function registerArcaHandlers() {
-  ipcMain.handle('arca:emitir-factura', async (_event, { ventaId, cbteTipoForzado }) => {
+  ipcMain.handle('arca:emitir-factura', async (_event, { ventaId, cbteTipoForzado } = {}) => {
     const idVentaNum = Number(ventaId);
     if (!idVentaNum) {
       return { ok: false, error: 'ID de venta inválido.' };
@@ -84,9 +218,9 @@ function registerArcaHandlers() {
 
       const cuit = Number(String(cfg.negocio_cuit || '').replace(/\D/g, ''));
       const esProd = cfg.arca_entorno === 'produccion';
-      const accessToken = String(cfg.arca_access_token || '').trim();
-      const certPem = String(cfg.arca_cert_pem || '').trim();
-      const keyPem = String(cfg.arca_key_pem || '').trim();
+      const accessToken = decryptSecret(cfg.arca_access_token || '').trim();
+      const certPem = String(cfg.arca_cert_pem || '').replace(/\r\n/g, '\n').trim();
+      const keyPem = decryptSecret(cfg.arca_key_pem || '').replace(/\r\n/g, '\n').trim();
 
       if (!cuit || String(cuit).length !== 11) {
         return {
@@ -112,46 +246,25 @@ function registerArcaHandlers() {
       }
 
       const ptoVta = Number(cluster.nodeIdentity.ptoVtaArca) || 1;
-      const esMonotributo = cfg.arca_condicion_iva !== 'responsable_inscripto';
-
-      const docNroStr = String(venta.cliente_doc_nro || '0').replace(/\D/g, '');
-      let docTipo = Number(venta.cliente_doc_tipo) || 99;
-      let docNro = Number(docNroStr) || 0;
-
-      if (docNro === 0) {
-        docTipo = 99;
-      } else if (docNroStr.length === 11) {
-        docTipo = 80;
-      } else if (docNroStr.length === 7 || docNroStr.length === 8) {
-        docTipo = 96;
-      }
-
-      // 11 = Factura C | 1 = Factura A | 6 = Factura B
-      const cbteTipo =
-        Number(cbteTipoForzado) || (esMonotributo ? 11 : docTipo === 80 ? 1 : 6);
-
-      if (cbteTipo === 1 && (docTipo !== 80 || docNroStr.length !== 11)) {
+      if (!Number.isInteger(ptoVta) || ptoVta < 1 || ptoVta > 99999) {
         return {
           ok: false,
-          error: 'Para emitir Factura A el receptor debe tener un CUIT válido de 11 dígitos.',
+          error: 'El Punto de Venta ARCA de esta terminal es inválido. Revisalo en Configuración.',
         };
       }
 
-      // Condición frente al IVA del receptor (RG 5616 WSFEv1):
-      // 1 = Responsable Inscripto | 4 = Sujeto Exento | 5 = Consumidor Final | 6 = Monotributo | 13 = Monotributista Social
-      const condGuardada = Number(venta.cliente_condicion_iva);
-      let condicionIvaReceptor =
-        Number.isFinite(condGuardada) && condGuardada > 0
-          ? condGuardada
-          : cbteTipo === 1
-            ? 1
-            : docTipo === 80
-              ? 6
-              : 5;
+      const esMonotributo = cfg.arca_condicion_iva !== 'responsable_inscripto';
+      const fiscal = resolverDatosFiscalesReceptor({
+        venta,
+        esMonotributo,
+        cbteTipoForzado,
+      });
 
-      if (cbteTipo === 1 && condicionIvaReceptor !== 1 && condicionIvaReceptor !== 6) {
-        condicionIvaReceptor = 1;
+      if (fiscal.error) {
+        return { ok: false, error: fiscal.error };
       }
+
+      const { docTipo, docNro, condicionIvaReceptor, cbteTipo } = fiscal;
 
       const impTotal = redondearMoneda(venta.total);
       if (impTotal <= 0) {
@@ -220,99 +333,125 @@ function registerArcaHandlers() {
         }
       }
 
+      const arcaWorkDir = obtenerCarpetaTrabajoArca();
       const afipOptions = {
         CUIT: cuit,
         production: esProd,
+        res_folder: arcaWorkDir,
+        ta_folder: arcaWorkDir,
       };
       if (certPem) afipOptions.cert = certPem;
       if (keyPem) afipOptions.key = keyPem;
       if (accessToken) afipOptions.access_token = accessToken;
 
       const afip = new Afip(afipOptions);
+      const claveCola = `${cuit}:${ptoVta}:${cbteTipo}`;
 
-      const lastVoucher = await afip.ElectronicBilling.getLastVoucher(ptoVta, cbteTipo);
-      const cbteNro = Number(lastVoucher) + 1;
+      const facturaEmitida = await ejecutarEnColaPtoVta(claveCola, async () => {
+        const [recheck] = await query(
+          'SELECT * FROM facturas_arca WHERE venta_id = ? LIMIT 1',
+          [idVentaNum]
+        );
+        if (recheck.length > 0) {
+          return { factura: recheck[0], yaExistia: true };
+        }
 
-      const { fechaAfip, fechaIso } = obtenerFechaArgentina();
+        const lastVoucher = await afip.ElectronicBilling.getLastVoucher(ptoVta, cbteTipo);
+        const cbteNro = Number(lastVoucher) + 1;
+        const { fechaAfip, fechaIso } = obtenerFechaArgentina();
 
-      const voucherData = {
-        CantReg: 1,
-        PtoVta: ptoVta,
-        CbteTipo: cbteTipo,
-        Concepto: 1,
-        DocTipo: docTipo,
-        DocNro: docNro,
-        CondicionIVAReceptorId: condicionIvaReceptor,
-        CbteDesde: cbteNro,
-        CbteHasta: cbteNro,
-        CbteFch: fechaAfip,
-        ImpTotal: impTotal,
-        ImpTotConc: 0,
-        ImpNeto: impNeto,
-        ImpOpEx: 0,
-        ImpIVA: impIVA,
-        ImpTrib: 0,
-        MonId: 'PES',
-        MonCotiz: 1,
-        ...(ivaArray.length > 0 ? { Iva: ivaArray } : {}),
-      };
+        const voucherData = {
+          CantReg: 1,
+          PtoVta: ptoVta,
+          CbteTipo: cbteTipo,
+          Concepto: 1,
+          DocTipo: docTipo,
+          DocNro: docNro,
+          CondicionIVAReceptorId: condicionIvaReceptor,
+          CbteDesde: cbteNro,
+          CbteHasta: cbteNro,
+          CbteFch: fechaAfip,
+          ImpTotal: impTotal,
+          ImpTotConc: 0,
+          ImpNeto: impNeto,
+          ImpOpEx: 0,
+          ImpIVA: impIVA,
+          ImpTrib: 0,
+          MonId: 'PES',
+          MonCotiz: 1,
+          ...(ivaArray.length > 0 ? { Iva: ivaArray } : {}),
+        };
 
-      const resAfip = await afip.ElectronicBilling.createVoucher(voucherData);
-      const caeVtoFormateado = formatearVtoCae(resAfip.CAEFchVto);
+        const resAfip = await afip.ElectronicBilling.createVoucher(voucherData);
+        const caeVtoFormateado = formatearVtoCae(resAfip.CAEFchVto);
 
-      const qrPayload = {
-        ver: 1,
-        fecha: fechaIso,
-        cuit,
-        ptoVta,
-        tipoCmp: cbteTipo,
-        nroCmp: cbteNro,
-        importe: impTotal,
-        moneda: 'PES',
-        ctz: 1,
-        tipoDocRec: docTipo,
-        nroDocRec: docNro,
-        tipoCodAut: 'E',
-        codAut: Number(resAfip.CAE),
-      };
-
-      const base64Qr = Buffer.from(JSON.stringify(qrPayload)).toString('base64');
-      const qrAfipUrl = `https://www.arca.gob.ar/fe/qr/?p=${base64Qr}`;
-      const qrDataUrl = await QRCode.toDataURL(qrAfipUrl, { width: 180, margin: 1 });
-
-      await query(
-        `INSERT INTO facturas_arca
-          (venta_id, terminal_id, pto_vta, cbte_tipo, cbte_nro, cae, cae_vto, qr_url, resultado)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'A')`,
-        [
-          idVentaNum,
-          cluster.nodeIdentity.terminalName,
+        const qrPayload = {
+          ver: 1,
+          fecha: fechaIso,
+          cuit,
           ptoVta,
-          cbteTipo,
-          cbteNro,
-          resAfip.CAE,
-          caeVtoFormateado,
-          qrDataUrl,
-        ]
-      );
+          tipoCmp: cbteTipo,
+          nroCmp: cbteNro,
+          importe: impTotal,
+          moneda: 'PES',
+          ctz: 1,
+          tipoDocRec: docTipo,
+          nroDocRec: docNro,
+          tipoCodAut: 'E',
+          codAut: Number(resAfip.CAE),
+        };
 
-      cluster.notifyDataMutated('facturas_arca');
+        const base64Qr = Buffer.from(JSON.stringify(qrPayload)).toString('base64');
+        const qrAfipUrl = `https://www.arca.gob.ar/fe/qr/?p=${base64Qr}`;
+        const qrDataUrl = await QRCode.toDataURL(qrAfipUrl, { width: 180, margin: 1 });
+
+        try {
+          await query(
+            `INSERT INTO facturas_arca
+              (venta_id, terminal_id, pto_vta, cbte_tipo, cbte_nro, cae, cae_vto, qr_url, resultado)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'A')`,
+            [
+              idVentaNum,
+              cluster.nodeIdentity.terminalName,
+              ptoVta,
+              cbteTipo,
+              cbteNro,
+              resAfip.CAE,
+              caeVtoFormateado,
+              qrDataUrl,
+            ]
+          );
+        } catch (dbErr) {
+          if (dbErr?.code === 'ER_DUP_ENTRY') {
+            const [dup] = await query('SELECT * FROM facturas_arca WHERE venta_id = ? LIMIT 1', [idVentaNum]);
+            if (dup.length > 0) return { factura: dup[0], yaExistia: true };
+          }
+          throw dbErr;
+        }
+
+        cluster.notifyDataMutated('facturas_arca');
+
+        return {
+          factura: {
+            venta_id: idVentaNum,
+            pto_vta: ptoVta,
+            cbte_tipo: cbteTipo,
+            cbte_nro: cbteNro,
+            cae: resAfip.CAE,
+            cae_vto: caeVtoFormateado,
+            qr_url: qrDataUrl,
+          },
+          yaExistia: false,
+        };
+      });
 
       return {
         ok: true,
-        factura: {
-          venta_id: idVentaNum,
-          pto_vta: ptoVta,
-          cbte_tipo: cbteTipo,
-          cbte_nro: cbteNro,
-          cae: resAfip.CAE,
-          cae_vto: caeVtoFormateado,
-          qr_url: qrDataUrl,
-        },
+        factura: facturaEmitida.factura,
+        ...(facturaEmitida.yaExistia ? { yaExistia: true } : {}),
       };
     } catch (err) {
-      const detalle = err?.data ? ` (${JSON.stringify(err.data)})` : '';
-      return { ok: false, error: `Error ARCA: ${err.message}${detalle}` };
+      return { ok: false, error: formatearErrorArca(err) };
     } finally {
       ventasEnProcesoArca.delete(idVentaNum);
     }

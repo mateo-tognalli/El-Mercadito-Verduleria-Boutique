@@ -10,6 +10,12 @@ window.Pages.historial = {
   limite: 10,
   _requestSeq: 0,
   _numeroTimeout: null,
+  _unsubscribeCluster: null,
+
+  redondearMoneda(valor) {
+    const num = Number(valor) || 0;
+    return Math.round((num + Number.EPSILON) * 100) / 100;
+  },
 
   _fmtFechaHora(valor) {
     if (typeof formatearFechaHoraAR === 'function') {
@@ -189,6 +195,18 @@ window.Pages.historial = {
 
     await this.loadData();
 
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+    if (window.api?.cluster?.onDatosActualizados) {
+      this._unsubscribeCluster = window.api.cluster.onDatosActualizados((entity) => {
+        if (['ventas', 'facturas_arca', 'clientes', 'all'].includes(entity)) {
+          this.loadData(false);
+        }
+      });
+    }
+
     const desdeInput = document.getElementById('filter-fecha-desde');
     const hastaInput = document.getElementById('filter-fecha-hasta');
     const periodoSelect = document.getElementById('filter-periodo');
@@ -258,6 +276,10 @@ window.Pages.historial = {
   destroy() {
     clearTimeout(this._numeroTimeout);
     this._requestSeq += 1;
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
   },
 
   renderPagination(resultado) {
@@ -411,9 +433,12 @@ window.Pages.historial = {
       tbody.innerHTML = ventas
         .map((v) => {
           const badgeClass = v.metodo_pago === 'Efectivo' ? 'badge-success' : 'badge-info';
+          const arcaBadge = v.cae
+            ? `<span class="badge badge-primary" style="margin-left:6px; font-size:10.5px;" title="CAE: ${App.escapeHtml(v.cae)}">ARCA</span>`
+            : '';
           return `
             <tr>
-              <td><span class="font-bold">#${v.id}</span></td>
+              <td><span class="font-bold">#${v.id}</span>${arcaBadge}</td>
               <td>${this._fmtFechaHora(v.fecha)}</td>
               <td>${v.cliente_nombre ? App.escapeHtml(v.cliente_nombre) : '<span class="text-muted">Consumidor Final</span>'}</td>
               <td><span class="badge ${badgeClass}">${v.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(v.metodo_pago)}</span></td>
@@ -457,12 +482,11 @@ window.Pages.historial = {
         )
         .join('');
 
-      const subtotal = venta.subtotal != null ? parseFloat(venta.subtotal) : parseFloat(venta.total);
+      const subtotal = this.redondearMoneda(venta.subtotal != null ? parseFloat(venta.subtotal) : parseFloat(venta.total));
       const interesPct = parseFloat(venta.interes_pct) || 0;
       const descuentoPct = parseFloat(venta.descuento_pct) || 0;
-      const interesAmount = subtotal * (interesPct / 100);
-      const totalConInteres = subtotal + interesAmount;
-      const descuentoAmount = totalConInteres * (descuentoPct / 100);
+      const interesAmount = this.redondearMoneda(subtotal * (interesPct / 100));
+      const descuentoAmount = this.redondearMoneda(subtotal * (descuentoPct / 100));
 
       let totalesHTML = '';
       if (interesPct > 0 || descuentoPct > 0) {

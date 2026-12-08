@@ -559,10 +559,14 @@ window.Pages.reportes = {
       }
 
       const termSelect = document.getElementById('rep-terminal');
-      const prevTerm = termSelect.value;
+      const prevTerm = termSelect.value || 'TODAS';
+      const listaTerminales = Array.isArray(terminales) ? [...terminales] : [];
+      if (prevTerm !== 'TODAS' && !listaTerminales.includes(prevTerm)) {
+        listaTerminales.push(prevTerm);
+      }
       termSelect.innerHTML =
         '<option value="TODAS">Todas las Cajas</option>' +
-        terminales
+        listaTerminales
           .map(
             (t) =>
               `<option value="${App.escapeHtml(t)}" ${t === prevTerm ? 'selected' : ''}>${App.escapeHtml(t)}</option>`

@@ -103,7 +103,16 @@ function registerImpresionHandlers() {
 
       const resultado = await new Promise((resolve) => {
         printWindow.webContents.print({ silent: false, printBackground: true }, (success, errorType) => {
-          resolve({ success, error: success ? null : errorType });
+          if (success) {
+            resolve({ success: true, error: null });
+            return;
+          }
+          const esCancelado = /cancel/i.test(String(errorType || ''));
+          resolve({
+            success: false,
+            canceled: esCancelado,
+            error: esCancelado ? null : (errorType || 'Error de impresión'),
+          });
         });
       });
 

@@ -28,6 +28,7 @@ async function bootstrapDatabase(connConfig) {
       { table: 'usuarios', col: 'rol', def: "ENUM('admin','empleado','cajero') NOT NULL DEFAULT 'admin'" },
       { table: 'usuarios', col: 'activo', def: 'TINYINT(1) NOT NULL DEFAULT 1' },
       { table: 'usuarios', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'usuarios', col: 'deleted_at', def: 'TIMESTAMP NULL DEFAULT NULL' },
       { table: 'codigos_recuperacion', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
       { table: 'configuracion', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
       { table: 'clientes', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
@@ -115,8 +116,8 @@ async function bootstrapDatabase(connConfig) {
       LEFT JOIN facturas_arca f ON f.venta_id = v.id;
     `);
 
-    // Crear usuario admin por defecto si no existe ninguno
-    const [[{ total }]] = await conn.query('SELECT COUNT(*) AS total FROM usuarios');
+    // Crear usuario admin por defecto si no existe ninguno activo
+    const [[{ total }]] = await conn.query('SELECT COUNT(*) AS total FROM usuarios WHERE deleted_at IS NULL');
     if (Number(total) === 0) {
       await conn.query(
         `INSERT INTO usuarios (username, password, nombre_completo, email, rol, activo)

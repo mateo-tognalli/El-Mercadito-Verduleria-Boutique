@@ -1,0 +1,2363 @@
+==================== src/main/db-bootstrap.js ====================
+const fs = require('fs');
+const crypto = require('crypto');
+const mysql = require('mysql2/promise');
+const { paths } = require('./paths');
+
+function hashPassword(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(plain), salt, 64).toString('hex');
+  return `scrypt:${salt}:${hash}`;
+}
+
+async function bootstrapDatabase(connConfig) {
+  const conn = await mysql.createConnection({
+    host: connConfig.host,
+    port: connConfig.port,
+    user: connConfig.user,
+    password: connConfig.password,
+    multipleStatements: true
+  });
+
+  try {
+    const schemaSql = fs.readFileSync(paths.schemaSql, 'utf8');
+    await conn.query(schemaSql);
+    await conn.query(`USE \`${connConfig.database}\``);
+
+    // Migraciones automáticas para bases de datos existentes
+    const alterChecks = [
+      { table: 'usuarios', col: 'rol', def: "ENUM('admin','empleado','cajero') NOT NULL DEFAULT 'admin'" },
+      { table: 'usuarios', col: 'activo', def: 'TINYINT(1) NOT NULL DEFAULT 1' },
+      { table: 'usuarios', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'codigos_recuperacion', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'configuracion', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'clientes', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'proveedores', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'productos', col: 'alicuota_iva', def: 'DECIMAL(5,2) NOT NULL DEFAULT 21.00' },
+      { table: 'productos', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'ventas', col: 'uuid_operacion', def: 'VARCHAR(36) NULL' },
+      { table: 'ventas', col: 'terminal_id', def: "VARCHAR(64) NOT NULL DEFAULT 'CAJA-01'" },
+      { table: 'ventas', col: 'cliente_doc_tipo', def: 'INT NOT NULL DEFAULT 99' },
+      { table: 'ventas', col: 'cliente_doc_nro', def: "VARCHAR(20) NOT NULL DEFAULT '0'" },
+      { table: 'ventas', col: 'cliente_condicion_iva', def: 'INT NOT NULL DEFAULT 5' },
+      { table: 'ventas', col: 'subtotal', def: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas', col: 'interes_pct', def: 'DECIMAL(5,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas', col: 'descuento_pct', def: 'DECIMAL(5,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'ventas_detalle', col: 'costo_unitario', def: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' },
+      { table: 'ventas_detalle', col: 'alicuota_iva', def: 'DECIMAL(5,2) NOT NULL DEFAULT 21.00' },
+      { table: 'ventas_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'compras', col: 'uuid_operacion', def: 'VARCHAR(36) NULL' },
+      { table: 'compras', col: 'terminal_id', def: "VARCHAR(64) NOT NULL DEFAULT 'CAJA-01'" },
+      { table: 'compras', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'compras_detalle', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' },
+      { table: 'facturas_arca', col: 'updated_at', def: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' }
+    ];
+
+    for (const item of alterChecks) {
+      const [cols] = await conn.query(`SHOW COLUMNS FROM \`${item.table}\` LIKE ?`, [item.col]);
+      if (cols.length === 0) {
+        await conn.query(`ALTER TABLE \`${item.table}\` ADD COLUMN \`${item.col}\` ${item.def}`);
+      }
+    }
+
+    // Asegurar que la columna rol acepte 'empleado' en instalaciones anteriores
+    await conn.query(`
+      ALTER TABLE \`usuarios\`
+      MODIFY COLUMN \`rol\` ENUM('admin','empleado','cajero') NOT NULL DEFAULT 'admin'
+    `);
+
+    // Asegurar soporte decimal (hasta 3 decimales) en stock de productos
+    await conn.query(`
+      ALTER TABLE \`productos\`
+      MODIFY COLUMN \`stock\` DECIMAL(10,3) NOT NULL DEFAULT 0.000,
+      MODIFY COLUMN \`stock_minimo\` DECIMAL(10,3) NOT NULL DEFAULT 5.000
+    `);
+
+    // Asegurar índice único en ventas.uuid_operacion y compras.uuid_operacion
+    await conn.query("UPDATE `ventas` SET `uuid_operacion` = UUID() WHERE `uuid_operacion` IS NULL OR `uuid_operacion` = ''");
+    const [ventasIdx] = await conn.query("SHOW INDEX FROM `ventas` WHERE Column_name = 'uuid_operacion'");
+    if (ventasIdx.length === 0) {
+      await conn.query('ALTER TABLE `ventas` ADD UNIQUE INDEX `uq_ventas_uuid` (`uuid_operacion`)');
+    }
+
+    await conn.query("UPDATE `compras` SET `uuid_operacion` = UUID() WHERE `uuid_operacion` IS NULL OR `uuid_operacion` = ''");
+    const [comprasIdx] = await conn.query("SHOW INDEX FROM `compras` WHERE Column_name = 'uuid_operacion'");
+    if (comprasIdx.length === 0) {
+      await conn.query('ALTER TABLE `compras` ADD UNIQUE INDEX `uq_compras_uuid` (`uuid_operacion`)');
+    }
+
+    await conn.query("INSERT IGNORE INTO configuracion (clave, valor) VALUES ('arca_access_token', '')");
+
+    // Asegurar vistas actualizadas
+    await conn.query(`
+      CREATE OR REPLACE VIEW v_clientes AS
+      SELECT * FROM clientes WHERE deleted_at IS NULL;
+
+      CREATE OR REPLACE VIEW v_proveedores AS
+      SELECT * FROM proveedores WHERE deleted_at IS NULL;
+
+      CREATE OR REPLACE VIEW v_productos AS
+      SELECT p.*, pr.razon_social AS proveedor_nombre
+      FROM productos p
+      LEFT JOIN proveedores pr ON p.proveedor_id = pr.id
+      WHERE p.deleted_at IS NULL;
+
+      CREATE OR REPLACE VIEW v_compras AS
+      SELECT c.*, pr.razon_social AS proveedor_nombre
+      FROM compras c
+      LEFT JOIN proveedores pr ON c.proveedor_id = pr.id;
+
+      CREATE OR REPLACE VIEW v_ventas AS
+      SELECT v.*, c.nombre AS cliente_nombre,
+             f.cae, f.cae_vto, f.pto_vta, f.cbte_tipo, f.cbte_nro, f.qr_url
+      FROM ventas v
+      LEFT JOIN clientes c ON v.cliente_id = c.id
+      LEFT JOIN facturas_arca f ON f.venta_id = v.id;
+    `);
+
+    // Crear usuario admin por defecto si no existe ninguno
+    const [[{ total }]] = await conn.query('SELECT COUNT(*) AS total FROM usuarios');
+    if (Number(total) === 0) {
+      await conn.query(
+        `INSERT INTO usuarios (username, password, nombre_completo, email, rol, activo)
+         VALUES ('admin', ?, 'Administrador', 'admin@elmercadito.com', 'admin', 1)`,
+        [hashPassword('admin123')]
+      );
+    }
+  } finally {
+    await conn.end();
+  }
+}
+
+module.exports = { bootstrapDatabase };
+==================== src/main/lan-cluster.js ====================
+const dgram = require('dgram');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const EventEmitter = require('events');
+const mysql = require('mysql2/promise');
+const { app } = require('electron');
+const mysqlEmbedded = require('./mysql-embedded');
+
+const UDP_PORT = 41234;
+const CLUSTER_MAGIC = 'EL_MERCADITO_CLUSTER_V2';
+const HEARTBEAT_INTERVAL_MS = 1000;
+const FAILOVER_TIMEOUT_MS = 3500;
+const SYNC_INTERVAL_MS = 4000;
+
+const REPLICATED_TABLES = [
+  { name: 'usuarios', pk: 'id' },
+  { name: 'codigos_recuperacion', pk: 'id' },
+  { name: 'configuracion', pk: 'clave' },
+  { name: 'clientes', pk: 'id' },
+  { name: 'proveedores', pk: 'id' },
+  { name: 'productos', pk: 'id' },
+  { name: 'ventas', pk: 'id' },
+  { name: 'ventas_detalle', pk: 'id' },
+  { name: 'compras', pk: 'id' },
+  { name: 'compras_detalle', pk: 'id' },
+  { name: 'facturas_arca', pk: 'id' }
+];
+
+function subtractSecondsFromMysqlTimestamp(tsString, seconds = 5) {
+  if (!tsString || typeof tsString !== 'string') return '1970-01-01 00:00:00';
+  const match = tsString.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!match) return '1970-01-01 00:00:00';
+  const utcMs = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6])
+  );
+  const shifted = new Date(Math.max(0, utcMs - seconds * 1000));
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
+}
+
+class LanClusterManager extends EventEmitter {
+  constructor() {
+    super();
+    this.configPath = path.join(app.getPath('userData'), 'terminal-node.json');
+    this.nodeIdentity = this.loadOrCreateIdentity();
+
+    this.role = 'INIT'; // 'INIT' | 'MASTER' | 'SLAVE' | 'ELECTION'
+    this.epoch = 1;
+    this.dataVersion = 0;
+
+    this.masterInfo = null;
+    this.lastMasterHeartbeat = 0;
+
+    this.socket = null;
+    this.heartbeatTimer = null;
+    this.watchdogTimer = null;
+    this.syncTimer = null;
+    this.isSyncing = false;
+    this._pendingSync = false;
+    this._dataVersionDirty = true;
+    this._lastVersionCheck = 0;
+    this.electionCandidates = new Map();
+    this.syncWatermarks = {};
+    this.syncMaxIds = {};
+  }
+
+  resetSyncState() {
+    this.syncWatermarks = {};
+    this.syncMaxIds = {};
+  }
+
+  loadOrCreateIdentity() {
+    if (fs.existsSync(this.configPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
+        if (parsed.nodeId && parsed.terminalName) return parsed;
+      } catch { }
+    }
+    const shortId = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const identity = {
+      nodeId: crypto.randomUUID(),
+      terminalName: `CAJA-${shortId}`,
+      ptoVtaArca: 1,
+      createdAt: Date.now()
+    };
+    fs.writeFileSync(this.configPath, JSON.stringify(identity, null, 2), 'utf8');
+    return identity;
+  }
+
+  updateTerminalSettings({ terminalName, ptoVtaArca }) {
+    if (terminalName && String(terminalName).trim()) {
+      this.nodeIdentity.terminalName = String(terminalName).trim().toUpperCase();
+      if (this.role === 'MASTER' && this.masterInfo) {
+        this.masterInfo.terminalName = this.nodeIdentity.terminalName;
+      }
+    }
+    if (Number.isInteger(Number(ptoVtaArca)) && Number(ptoVtaArca) > 0) {
+      this.nodeIdentity.ptoVtaArca = Number(ptoVtaArca);
+    }
+    fs.writeFileSync(this.configPath, JSON.stringify(this.nodeIdentity, null, 2), 'utf8');
+    return this.nodeIdentity;
+  }
+
+  getLocalLanIPs() {
+    const interfaces = os.networkInterfaces();
+    const results = [];
+    const virtualPattern = /(vethernet|wsl|vmware|virtualbox|vbox|hyper-v|docker|loopback)/i;
+
+    for (const [name, ifaceList] of Object.entries(interfaces)) {
+      const isVirtual = virtualPattern.test(name);
+      for (const iface of ifaceList || []) {
+        if (iface.family === 'IPv4' && !iface.internal) {
+          results.push({
+            name,
+            isVirtual,
+            address: iface.address,
+            netmask: iface.netmask,
+            broadcast: this.computeBroadcast(iface.address, iface.netmask)
+          });
+        }
+      }
+    }
+    return results;
+  }
+
+  computeBroadcast(ip, mask) {
+    const ipParts = ip.split('.').map(Number);
+    const maskParts = mask.split('.').map(Number);
+    return ipParts.map((part, i) => (part | (~maskParts[i] & 255))).join('.');
+  }
+
+  getPrimaryLocalIp() {
+    const ips = this.getLocalLanIPs().filter((i) => !i.address.startsWith('169.254.'));
+    const privateLanPattern = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/;
+
+    const physicalPrivate = ips.find((i) => !i.isVirtual && privateLanPattern.test(i.address));
+    if (physicalPrivate) return physicalPrivate.address;
+
+    const physicalAny = ips.find((i) => !i.isVirtual);
+    if (physicalAny) return physicalAny.address;
+
+    return ips.length > 0 ? ips[0].address : '127.0.0.1';
+  }
+
+  broadcastPacket(payload) {
+    if (!this.socket) return;
+    const message = Buffer.from(
+      JSON.stringify({
+        magic: CLUSTER_MAGIC,
+        senderId: this.nodeIdentity.nodeId,
+        terminalName: this.nodeIdentity.terminalName,
+        ...payload
+      })
+    );
+
+    const targets = new Set(['255.255.255.255']);
+    for (const iface of this.getLocalLanIPs()) {
+      targets.add(iface.broadcast);
+    }
+
+    for (const targetIp of targets) {
+      this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => { });
+    }
+  }
+
+  sendUnicast(targetIp, payload) {
+    if (!this.socket) return;
+    const message = Buffer.from(
+      JSON.stringify({
+        magic: CLUSTER_MAGIC,
+        senderId: this.nodeIdentity.nodeId,
+        terminalName: this.nodeIdentity.terminalName,
+        ...payload
+      })
+    );
+    this.socket.send(message, 0, message.length, UDP_PORT, targetIp, () => { });
+  }
+
+  async start(bootstrapSchemaCallback) {
+    this.bootstrapSchemaCallback = bootstrapSchemaCallback;
+
+    // 1. Iniciar MySQL local (Host si somos Master, o Réplica Caliente si somos Slave)
+    await mysqlEmbedded.start();
+    if (this.bootstrapSchemaCallback) {
+      await this.bootstrapSchemaCallback({
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName
+      });
+    }
+
+    this.dataVersion = await this.computeLocalDataVersion(true);
+
+    // 2. Abrir socket UDP con SO_REUSEADDR
+    await this.bindUdpSocket();
+
+    // 3. Descubrimiento automático en LAN
+    const discoveredMaster = await this.discoverExistingMaster(1800);
+
+    if (discoveredMaster && discoveredMaster.dataVersion >= this.dataVersion) {
+      await this.becomeSlave(discoveredMaster);
+    } else {
+      if (discoveredMaster && discoveredMaster.epoch >= this.epoch) {
+        this.epoch = discoveredMaster.epoch;
+      }
+      await this.becomeMaster();
+    }
+
+    this.startWatchdog();
+    return this.getClusterStatus();
+  }
+
+  bindUdpSocket() {
+    return new Promise((resolve) => {
+      this.socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      this.socket.on('error', (err) => {
+        console.error('[LAN-CLUSTER] UDP Error:', err.message);
+      });
+      this.socket.on('message', (msg, rinfo) => this.handleUdpMessage(msg, rinfo));
+      this.socket.bind(UDP_PORT, '0.0.0.0', () => {
+        this.socket.setBroadcast(true);
+        resolve();
+      });
+    });
+  }
+
+  discoverExistingMaster(timeoutMs) {
+    return new Promise((resolve) => {
+      let bestMaster = null;
+
+      const onAnnounce = (masterData) => {
+        if (
+          !bestMaster ||
+          masterData.epoch > bestMaster.epoch ||
+          (masterData.epoch === bestMaster.epoch && masterData.dataVersion > bestMaster.dataVersion)
+        ) {
+          bestMaster = masterData;
+        }
+      };
+
+      this.on('_master_discovered', onAnnounce);
+
+      this.broadcastPacket({ type: 'DISCOVER' });
+      const retry = setTimeout(() => this.broadcastPacket({ type: 'DISCOVER' }), 600);
+
+      setTimeout(() => {
+        clearTimeout(retry);
+        this.removeListener('_master_discovered', onAnnounce);
+        resolve(bestMaster);
+      }, timeoutMs);
+    });
+  }
+
+  handleUdpMessage(rawMsg, rinfo) {
+    let msg;
+    try {
+      msg = JSON.parse(rawMsg.toString('utf8'));
+    } catch {
+      return;
+    }
+
+    if (msg.magic !== CLUSTER_MAGIC || msg.senderId === this.nodeIdentity.nodeId) return;
+
+    const senderIp = rinfo.address;
+
+    switch (msg.type) {
+      case 'DISCOVER': {
+        if (this.role === 'MASTER') {
+          this.sendUnicast(senderIp, {
+            type: 'MASTER_ANNOUNCE',
+            ip: this.getPrimaryLocalIp(),
+            port: mysqlEmbedded.port,
+            epoch: this.epoch,
+            dataVersion: this.dataVersion
+          });
+        }
+        break;
+      }
+
+      case 'MASTER_ANNOUNCE':
+      case 'HEARTBEAT': {
+        const incoming = {
+          nodeId: msg.senderId,
+          terminalName: msg.terminalName,
+          ip: senderIp,
+          port: msg.port || mysqlEmbedded.port,
+          epoch: msg.epoch || 1,
+          dataVersion: msg.dataVersion || 0
+        };
+
+        if (this.role === 'INIT') {
+          this.emit('_master_discovered', incoming);
+          return;
+        }
+
+        // Resolución anti Split-Brain
+        if (this.role === 'MASTER') {
+          const remoteWins =
+            incoming.epoch > this.epoch ||
+            (incoming.epoch === this.epoch && incoming.dataVersion > this.dataVersion) ||
+            (incoming.epoch === this.epoch &&
+              incoming.dataVersion === this.dataVersion &&
+              incoming.nodeId < this.nodeIdentity.nodeId);
+
+          if (remoteWins) {
+            console.warn(
+              `[LAN-CLUSTER] Split-brain resuelto: cediendo rol MASTER a ${incoming.terminalName} (${incoming.ip})`
+            );
+            this.resetSyncState();
+            this.becomeSlave(incoming);
+          }
+          return;
+        }
+
+        if (this.role === 'ELECTION') {
+          if (incoming.epoch > this.epoch || incoming.dataVersion >= this.dataVersion) {
+            this.resetSyncState();
+            this.becomeSlave(incoming);
+          }
+          return;
+        }
+
+        if (!this.masterInfo || incoming.epoch >= this.masterInfo.epoch) {
+          const masterChanged = !this.masterInfo || this.masterInfo.ip !== incoming.ip;
+          this.masterInfo = incoming;
+          this.epoch = incoming.epoch;
+          this.lastMasterHeartbeat = Date.now();
+
+          if (masterChanged && this.role === 'SLAVE') {
+            this.resetSyncState();
+            this.emit('master-changed', this.getConnectionConfig());
+            this.syncFromMaster().catch(() => { });
+          }
+        }
+        break;
+      }
+
+      case 'ELECTION_CANDIDATE': {
+        if (this.role === 'ELECTION') {
+          this.electionCandidates.set(msg.senderId, {
+            nodeId: msg.senderId,
+            terminalName: msg.terminalName,
+            ip: senderIp,
+            dataVersion: msg.dataVersion || 0,
+            createdAt: msg.createdAt || Number.MAX_SAFE_INTEGER
+          });
+        }
+        break;
+      }
+
+      case 'DATA_MUTATED': {
+        this._dataVersionDirty = true;
+        if (this.role === 'SLAVE') {
+          this.syncFromMaster().catch(() => { });
+        }
+        this.emit('remote-data-changed', msg.entity || 'all');
+        break;
+      }
+    }
+  }
+
+  async becomeMaster() {
+    this.role = 'MASTER';
+    this.epoch += 1;
+    this.dataVersion = await this.computeLocalDataVersion(true);
+
+    const localIp = this.getPrimaryLocalIp();
+    this.masterInfo = {
+      nodeId: this.nodeIdentity.nodeId,
+      terminalName: this.nodeIdentity.terminalName,
+      ip: localIp,
+      port: mysqlEmbedded.port,
+      epoch: this.epoch,
+      dataVersion: this.dataVersion
+    };
+
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = setInterval(async () => {
+      this.dataVersion = await this.computeLocalDataVersion(false);
+      this.broadcastPacket({
+        type: 'HEARTBEAT',
+        ip: this.getPrimaryLocalIp(),
+        port: mysqlEmbedded.port,
+        epoch: this.epoch,
+        dataVersion: this.dataVersion
+      });
+    }, HEARTBEAT_INTERVAL_MS);
+
+    this.broadcastPacket({
+      type: 'MASTER_ANNOUNCE',
+      ip: localIp,
+      port: mysqlEmbedded.port,
+      epoch: this.epoch,
+      dataVersion: this.dataVersion
+    });
+
+    console.log(`[LAN-CLUSTER] Nodo promovido a MASTER (Epoch ${this.epoch}) en ${localIp}`);
+    this.emit('master-changed', this.getConnectionConfig());
+  }
+
+  async becomeSlave(masterData) {
+    this.role = 'SLAVE';
+    this.masterInfo = masterData;
+    this.epoch = masterData.epoch;
+    this.lastMasterHeartbeat = Date.now();
+    this.resetSyncState();
+
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+
+    console.log(`[LAN-CLUSTER] Conectado como SLAVE al MASTER ${masterData.terminalName} (${masterData.ip})`);
+    this.emit('master-changed', this.getConnectionConfig());
+
+    await this.syncFromMaster().catch((err) =>
+      console.error('[LAN-CLUSTER] Error en sync inicial:', err.message)
+    );
+
+    if (this.syncTimer) clearInterval(this.syncTimer);
+    this.syncTimer = setInterval(() => {
+      this.syncFromMaster().catch(() => { });
+    }, SYNC_INTERVAL_MS);
+  }
+
+  startWatchdog() {
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.watchdogTimer = setInterval(() => {
+      if (this.role === 'SLAVE') {
+        const elapsed = Date.now() - this.lastMasterHeartbeat;
+        if (elapsed > FAILOVER_TIMEOUT_MS) {
+          console.warn(`[LAN-CLUSTER] Master no responde hace ${elapsed}ms. Iniciando elección de Failover...`);
+          this.triggerFailoverElection();
+        }
+      }
+    }, 800);
+  }
+
+  async triggerFailoverElection() {
+    if (this.role === 'ELECTION' || this.role === 'MASTER') return;
+    this.role = 'ELECTION';
+    this.electionCandidates.clear();
+
+    this.dataVersion = await this.computeLocalDataVersion(true);
+    const selfCandidate = {
+      nodeId: this.nodeIdentity.nodeId,
+      terminalName: this.nodeIdentity.terminalName,
+      ip: this.getPrimaryLocalIp(),
+      dataVersion: this.dataVersion,
+      createdAt: this.nodeIdentity.createdAt
+    };
+    this.electionCandidates.set(selfCandidate.nodeId, selfCandidate);
+
+    this.broadcastPacket({
+      type: 'ELECTION_CANDIDATE',
+      dataVersion: selfCandidate.dataVersion,
+      createdAt: selfCandidate.createdAt
+    });
+
+    await new Promise((r) => setTimeout(r, 900));
+
+    if (this.role !== 'ELECTION') return;
+
+    const candidates = Array.from(this.electionCandidates.values());
+    candidates.sort((a, b) => {
+      if (b.dataVersion !== a.dataVersion) return b.dataVersion - a.dataVersion;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      return a.nodeId.localeCompare(b.nodeId);
+    });
+
+    const winner = candidates[0];
+    if (winner && winner.nodeId === this.nodeIdentity.nodeId) {
+      await this.becomeMaster();
+    } else {
+      this.masterInfo = null;
+      this.role = 'SLAVE';
+      this.lastMasterHeartbeat = Date.now();
+    }
+  }
+
+  async computeLocalDataVersion(force = false) {
+    const now = Date.now();
+    if (!force && !this._dataVersionDirty && now - this._lastVersionCheck < 10000) {
+      return this.dataVersion;
+    }
+
+    let conn;
+    try {
+      conn = await mysql.createConnection({
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName
+      });
+      const [[row]] = await conn.query(`
+        SELECT
+          (
+            (SELECT COALESCE(MAX(id), 0) FROM ventas) +
+            (SELECT COALESCE(MAX(id), 0) FROM compras) +
+            (SELECT COALESCE(MAX(id), 0) FROM facturas_arca) +
+            (SELECT COALESCE(MAX(id), 0) FROM productos) +
+            (SELECT COALESCE(MAX(id), 0) FROM clientes) +
+            (SELECT COALESCE(MAX(id), 0) FROM proveedores)
+          ) * 10000000000 +
+          COALESCE(UNIX_TIMESTAMP(GREATEST(
+            COALESCE((SELECT MAX(updated_at) FROM ventas), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM compras), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM facturas_arca), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM productos), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM clientes), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM proveedores), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM usuarios), '1970-01-01'),
+            COALESCE((SELECT MAX(updated_at) FROM configuracion), '1970-01-01')
+          )), 0) AS version
+      `);
+      this._dataVersionDirty = false;
+      this._lastVersionCheck = now;
+      return Number(row?.version || 0);
+    } catch {
+      return this.dataVersion;
+    } finally {
+      if (conn) await conn.end();
+    }
+  }
+
+  async syncFromMaster() {
+    if (this.role !== 'SLAVE' || !this.masterInfo) return;
+    if (this.isSyncing) {
+      this._pendingSync = true;
+      return;
+    }
+
+    this.isSyncing = true;
+    this._pendingSync = false;
+
+    let remoteConn;
+    let localConn;
+    try {
+      remoteConn = await mysql.createConnection({
+        host: this.masterInfo.ip,
+        port: this.masterInfo.port,
+        user: mysqlEmbedded.lanUser,
+        password: mysqlEmbedded.lanPassword,
+        database: mysqlEmbedded.dbName,
+        connectTimeout: 2500,
+        dateStrings: true
+      });
+
+      localConn = await mysql.createConnection({
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName,
+        dateStrings: true
+      });
+
+      await localConn.query('SET FOREIGN_KEY_CHECKS = 0');
+      await localConn.beginTransaction();
+
+      const CHUNK_SIZE = 100;
+      for (const table of REPLICATED_TABLES) {
+        const lastSync = this.syncWatermarks[table.name] || '1970-01-01 00:00:00';
+        const lastMaxId = this.syncMaxIds[table.name] || 0;
+
+        const [rows] = table.pk === 'id'
+          ? await remoteConn.query(
+            `SELECT * FROM \`${table.name}\` WHERE updated_at >= ? OR id > ? ORDER BY updated_at ASC, id ASC`,
+            [lastSync, lastMaxId]
+          )
+          : await remoteConn.query(
+            `SELECT * FROM \`${table.name}\` WHERE updated_at >= ? ORDER BY updated_at ASC`,
+            [lastSync]
+          );
+
+        if (rows.length > 0) {
+          const columns = Object.keys(rows[0]);
+          const colList = columns.map((c) => `\`${c}\``).join(', ');
+          const rowPlaceholder = `(${columns.map(() => '?').join(', ')})`;
+          const updateClause = columns
+            .filter((c) => c !== table.pk)
+            .map((c) => `\`${c}\` = VALUES(\`${c}\`)`)
+            .join(', ');
+
+          for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+            const chunk = rows.slice(i, i + CHUNK_SIZE);
+            const placeholders = chunk.map(() => rowPlaceholder).join(', ');
+            const sql = `INSERT INTO \`${table.name}\` (${colList}) VALUES ${placeholders} ON DUPLICATE KEY UPDATE ${updateClause}`;
+            const values = [];
+            for (const row of chunk) {
+              for (const col of columns) {
+                values.push(row[col]);
+              }
+            }
+            await localConn.query(sql, values);
+          }
+
+          let maxUpdatedStr = null;
+          let maxIdSeen = lastMaxId;
+          for (const row of rows) {
+            if (row.updated_at && (!maxUpdatedStr || String(row.updated_at) > maxUpdatedStr)) {
+              maxUpdatedStr = String(row.updated_at);
+            }
+            if (table.pk === 'id' && Number(row.id) > maxIdSeen) {
+              maxIdSeen = Number(row.id);
+            }
+          }
+
+          if (maxUpdatedStr) {
+            this.syncWatermarks[table.name] = subtractSecondsFromMysqlTimestamp(maxUpdatedStr, 5);
+          }
+          if (table.pk === 'id') {
+            this.syncMaxIds[table.name] = maxIdSeen;
+          }
+        }
+      }
+
+      await localConn.commit();
+      await localConn.query('SET FOREIGN_KEY_CHECKS = 1');
+      this.dataVersion = await this.computeLocalDataVersion(true);
+    } catch (err) {
+      if (localConn) {
+        await localConn.rollback().catch(() => { });
+        await localConn.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => { });
+      }
+      throw err;
+    } finally {
+      if (remoteConn) await remoteConn.end().catch(() => { });
+      if (localConn) await localConn.end().catch(() => { });
+      this.isSyncing = false;
+
+      if (this._pendingSync && this.role === 'SLAVE') {
+        this._pendingSync = false;
+        this.syncFromMaster().catch(() => { });
+      }
+    }
+  }
+
+  notifyDataMutated(entity = 'all') {
+    this._dataVersionDirty = true;
+    this.broadcastPacket({ type: 'DATA_MUTATED', entity });
+    if (this.role === 'SLAVE') {
+      this.syncFromMaster().catch(() => { });
+    }
+  }
+
+  getConnectionConfig() {
+    if (this.role === 'MASTER' || !this.masterInfo) {
+      return {
+        host: '127.0.0.1',
+        port: mysqlEmbedded.port,
+        user: mysqlEmbedded.rootUser,
+        password: mysqlEmbedded.rootPassword,
+        database: mysqlEmbedded.dbName
+      };
+    }
+    return {
+      host: this.masterInfo.ip,
+      port: this.masterInfo.port,
+      user: mysqlEmbedded.lanUser,
+      password: mysqlEmbedded.lanPassword,
+      database: mysqlEmbedded.dbName
+    };
+  }
+
+  getClusterStatus() {
+    return {
+      nodeId: this.nodeIdentity.nodeId,
+      terminalName: this.nodeIdentity.terminalName,
+      ptoVtaArca: this.nodeIdentity.ptoVtaArca,
+      role: this.role,
+      epoch: this.epoch,
+      localIp: this.getPrimaryLocalIp(),
+      masterIp: this.masterInfo?.ip || this.getPrimaryLocalIp(),
+      masterTerminal: this.masterInfo?.terminalName || this.nodeIdentity.terminalName
+    };
+  }
+
+  async stop() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    if (this.syncTimer) clearInterval(this.syncTimer);
+    if (this.socket) {
+      try {
+        this.socket.close();
+      } catch { }
+      this.socket = null;
+    }
+  }
+}
+
+module.exports = new LanClusterManager();
+==================== src/main/ipc/auth.handlers.js ====================
+const { ipcMain } = require('electron');
+const crypto = require('crypto');
+const { query } = require('../database');
+const cluster = require('../lan-cluster');
+
+let activeSessionUser = null;
+
+function hashPassword(plain) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(plain), salt, 64).toString('hex');
+  return `scrypt:${salt}:${hash}`;
+}
+
+function verifyPassword(plain, stored) {
+  if (!stored) return false;
+  if (stored.startsWith('scrypt:')) {
+    const [, salt, key] = stored.split(':');
+    if (!salt || !key) return false;
+    const derived = crypto.scryptSync(String(plain), salt, 64).toString('hex');
+    const keyBuf = Buffer.from(key, 'hex');
+    const derivedBuf = Buffer.from(derived, 'hex');
+    if (keyBuf.length !== derivedBuf.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derivedBuf);
+  }
+  return String(plain) === String(stored);
+}
+
+function getActiveUser() {
+  return activeSessionUser;
+}
+
+function requireAdmin() {
+  if (!activeSessionUser || activeSessionUser.rol !== 'admin') {
+    throw new Error('Acceso denegado: esta acción requiere permisos de Administrador.');
+  }
+}
+
+function normalizeRol(rol) {
+  const r = String(rol || '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'empleado' || r === 'cajero') return 'empleado';
+  throw new Error('Rol de usuario inválido.');
+}
+
+function registerAuthHandlers() {
+  ipcMain.handle('auth:login', async (_event, { username, password }) => {
+    if (!username || !password) {
+      throw new Error('Ingresá usuario y contraseña.');
+    }
+
+    const [rows] = await query(
+      'SELECT id, username, password, nombre_completo, email, rol, activo FROM usuarios WHERE username = ? LIMIT 1',
+      [String(username).trim()]
+    );
+
+    const user = rows[0];
+    if (!user || !user.activo) {
+      throw new Error('Usuario o contraseña incorrectos.');
+    }
+
+    if (!verifyPassword(password, user.password)) {
+      throw new Error('Usuario o contraseña incorrectos.');
+    }
+
+    // Migración transparente de contraseñas antiguas en texto plano a scrypt
+    if (!user.password.startsWith('scrypt:')) {
+      await query('UPDATE usuarios SET password = ? WHERE id = ?', [
+        hashPassword(password),
+        user.id,
+      ]);
+      cluster.notifyDataMutated('usuarios');
+    }
+
+    const sessionPayload = {
+      id: user.id,
+      username: user.username,
+      nombre_completo: user.nombre_completo,
+      email: user.email,
+      rol: user.rol === 'admin' ? 'admin' : 'empleado',
+    };
+
+    activeSessionUser = sessionPayload;
+    return sessionPayload;
+  });
+
+  ipcMain.handle('auth:sync-session', async (_event, userId) => {
+    if (!userId) {
+      activeSessionUser = null;
+      return null;
+    }
+
+    const [rows] = await query(
+      'SELECT id, username, nombre_completo, email, rol, activo FROM usuarios WHERE id = ? LIMIT 1',
+      [Number(userId)]
+    );
+
+    const user = rows[0];
+    if (!user || !user.activo) {
+      activeSessionUser = null;
+      return null;
+    }
+
+    activeSessionUser = {
+      id: user.id,
+      username: user.username,
+      nombre_completo: user.nombre_completo,
+      email: user.email,
+      rol: user.rol === 'admin' ? 'admin' : 'empleado',
+    };
+    return activeSessionUser;
+  });
+
+  ipcMain.handle('auth:logout', async () => {
+    activeSessionUser = null;
+    return { success: true };
+  });
+
+  ipcMain.handle('auth:recuperar-maestro', async (_event, { claveMaestra, nuevaPassword }) => {
+    if (!claveMaestra || !nuevaPassword || String(nuevaPassword).length < 6) {
+      throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+    }
+
+    const [[cfg]] = await query(
+      "SELECT valor FROM configuracion WHERE clave = 'clave_maestra_recuperacion' LIMIT 1"
+    );
+    const maestraReal = String(cfg?.valor || '').trim();
+    const maestraIngresada = String(claveMaestra).trim();
+
+    if (!maestraReal || maestraIngresada !== maestraReal) {
+      throw new Error('Clave maestra inválida o no configurada en este comercio.');
+    }
+
+    const hashed = hashPassword(nuevaPassword);
+    const [result] = await query(
+      "UPDATE usuarios SET password = ?, activo = 1 WHERE username = 'admin' OR rol = 'admin' ORDER BY id ASC LIMIT 1",
+      [hashed]
+    );
+
+    if (result.affectedRows === 0) {
+      throw new Error('No se encontró una cuenta de Administrador para restablecer.');
+    }
+
+    cluster.notifyDataMutated('usuarios');
+    return { success: true };
+  });
+
+  // ── GESTIÓN DE USUARIOS Y ROLES (SOLO ADMINISTRADOR) ──────────────────────
+
+  ipcMain.handle('usuarios:listar', async () => {
+    requireAdmin();
+    const [rows] = await query(
+      'SELECT id, username, nombre_completo, email, rol, activo, created_at FROM usuarios ORDER BY id ASC'
+    );
+    return rows.map((u) => ({
+      ...u,
+      rol: u.rol === 'admin' ? 'admin' : 'empleado',
+    }));
+  });
+
+  ipcMain.handle('usuarios:crear', async (_event, data) => {
+    requireAdmin();
+
+    const username = String(data?.username || '').trim().toLowerCase();
+    const nombreCompleto = String(data?.nombre_completo || '').trim();
+    const password = String(data?.password || '');
+    const rol = normalizeRol(data?.rol || 'empleado');
+    const activo = data?.activo === undefined ? 1 : (data.activo ? 1 : 0);
+
+    if (!nombreCompleto) throw new Error('El nombre completo es obligatorio.');
+    if (!username || username.length < 3) throw new Error('El usuario debe tener al menos 3 caracteres.');
+    if (!/^[a-z0-9._-]+$/.test(username)) {
+      throw new Error('El usuario solo puede contener letras minúsculas, números, puntos, guiones o guión bajo.');
+    }
+    if (!password || password.length < 4) {
+      throw new Error('La contraseña debe tener al menos 4 caracteres.');
+    }
+
+    const [dup] = await query('SELECT id FROM usuarios WHERE username = ? LIMIT 1', [username]);
+    if (dup.length > 0) {
+      throw new Error(`El usuario "${username}" ya existe.`);
+    }
+
+    const [result] = await query(
+      `INSERT INTO usuarios (username, password, nombre_completo, rol, activo)
+       VALUES (?, ?, ?, ?, ?)`,
+      [username, hashPassword(password), nombreCompleto, rol, activo]
+    );
+
+    cluster.notifyDataMutated('usuarios');
+    return { id: result.insertId, success: true };
+  });
+
+  ipcMain.handle('usuarios:actualizar', async (_event, data) => {
+    requireAdmin();
+
+    const id = Number(data?.id);
+    if (!id) throw new Error('ID de usuario inválido.');
+
+    const username = String(data?.username || '').trim().toLowerCase();
+    const nombreCompleto = String(data?.nombre_completo || '').trim();
+    const password = String(data?.password || '').trim();
+    const rol = normalizeRol(data?.rol || 'empleado');
+    const activo = data?.activo ? 1 : 0;
+
+    if (!nombreCompleto) throw new Error('El nombre completo es obligatorio.');
+    if (!username || username.length < 3) throw new Error('El usuario debe tener al menos 3 caracteres.');
+    if (!/^[a-z0-9._-]+$/.test(username)) {
+      throw new Error('El usuario solo puede contener letras minúsculas, números, puntos, guiones o guión bajo.');
+    }
+
+    const [existingRows] = await query('SELECT id, rol, activo FROM usuarios WHERE id = ? LIMIT 1', [id]);
+    const target = existingRows[0];
+    if (!target) throw new Error('Usuario no encontrado.');
+
+    // Evitar dejar el sistema sin ningún administrador activo
+    if (target.rol === 'admin' && (rol !== 'admin' || !activo)) {
+      const [[{ adminsActivos }]] = await query(
+        "SELECT COUNT(*) AS adminsActivos FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id != ?",
+        [id]
+      );
+      if (Number(adminsActivos) === 0) {
+        throw new Error('Debe quedar al menos un Administrador activo en el sistema.');
+      }
+    }
+
+    const [dup] = await query('SELECT id FROM usuarios WHERE username = ? AND id != ? LIMIT 1', [username, id]);
+    if (dup.length > 0) {
+      throw new Error(`El usuario "${username}" ya está en uso.`);
+    }
+
+    if (password) {
+      if (password.length < 4) {
+        throw new Error('La nueva contraseña debe tener al menos 4 caracteres.');
+      }
+      await query(
+        'UPDATE usuarios SET username = ?, nombre_completo = ?, password = ?, rol = ?, activo = ? WHERE id = ?',
+        [username, nombreCompleto, hashPassword(password), rol, activo, id]
+      );
+    } else {
+      await query(
+        'UPDATE usuarios SET username = ?, nombre_completo = ?, rol = ?, activo = ? WHERE id = ?',
+        [username, nombreCompleto, rol, activo, id]
+      );
+    }
+
+    cluster.notifyDataMutated('usuarios');
+    return { success: true };
+  });
+
+  ipcMain.handle('usuarios:eliminar', async (_event, id) => {
+    requireAdmin();
+
+    const userId = Number(id);
+    if (!userId) throw new Error('ID de usuario inválido.');
+    if (activeSessionUser && activeSessionUser.id === userId) {
+      throw new Error('No podés eliminar tu propio usuario mientras tenés la sesión iniciada.');
+    }
+
+    const [rows] = await query('SELECT id, rol FROM usuarios WHERE id = ? LIMIT 1', [userId]);
+    if (rows.length === 0) throw new Error('Usuario no encontrado.');
+
+    if (rows[0].rol === 'admin') {
+      const [[{ adminsActivos }]] = await query(
+        "SELECT COUNT(*) AS adminsActivos FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id != ?",
+        [userId]
+      );
+      if (Number(adminsActivos) === 0) {
+        throw new Error('No se puede eliminar el único Administrador del sistema.');
+      }
+    }
+
+    await query('DELETE FROM usuarios WHERE id = ?', [userId]);
+    cluster.notifyDataMutated('usuarios');
+    return { success: true };
+  });
+}
+
+module.exports = { registerAuthHandlers, hashPassword, getActiveUser, requireAdmin };
+==================== src/main/ipc/configuracion.handlers.js ====================
+const { ipcMain, dialog, BrowserWindow } = require('electron');
+const fs = require('fs');
+const { query, withTransaction } = require('../database');
+const cluster = require('../lan-cluster');
+
+function registerConfiguracionHandlers() {
+  ipcMain.handle('config:obtener', async (_event, clave) => {
+    const [rows] = await query('SELECT valor FROM configuracion WHERE clave = ? LIMIT 1', [clave]);
+    return rows[0]?.valor ?? '';
+  });
+
+  ipcMain.handle('config:actualizar', async (_event, { clave, valor }) => {
+    await query(
+      'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
+      [clave, valor == null ? '' : String(valor)]
+    );
+    cluster.notifyDataMutated('configuracion');
+    return { success: true };
+  });
+
+  ipcMain.handle('config:obtenerTodas', async () => {
+    const [rows] = await query('SELECT clave, valor FROM configuracion');
+    const config = Object.fromEntries(rows.map((r) => [r.clave, r.valor]));
+    return {
+      ok: true,
+      config,
+      terminal: cluster.getClusterStatus(),
+    };
+  });
+
+  ipcMain.handle('config:guardar', async (_event, entries) => {
+    const items = Object.entries(entries || {});
+    if (items.length === 0) return { ok: true };
+
+    await withTransaction(async (conn) => {
+      for (const [clave, valor] of items) {
+        await conn.execute(
+          'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
+          [clave, valor == null ? '' : String(valor)]
+        );
+      }
+    });
+
+    cluster.notifyDataMutated('configuracion');
+    return { ok: true };
+  });
+
+  ipcMain.handle('config:guardar-terminal', async (_event, { terminalName, ptoVtaArca }) => {
+    cluster.updateTerminalSettings({ terminalName, ptoVtaArca });
+    return { ok: true, terminal: cluster.getClusterStatus() };
+  });
+
+  ipcMain.handle('config:seleccionarCarpeta', async (event) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
+    const { canceled, filePaths } = await dialog.showOpenDialog(parentWindow, {
+      title: 'Seleccionar carpeta de Backup',
+      properties: ['openDirectory'],
+    });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+    return { ok: true, folderPath: filePaths[0] };
+  });
+
+  ipcMain.handle('config:cargar-certificado-arca', async (event, { tipo }) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
+    const ext = tipo === 'key' ? ['key', 'pem'] : ['crt', 'pem'];
+    const { canceled, filePaths } = await dialog.showOpenDialog(parentWindow, {
+      title: tipo === 'key' ? 'Seleccionar Clave Privada (.key)' : 'Seleccionar Certificado ARCA (.crt)',
+      properties: ['openFile'],
+      filters: [{ name: 'Certificados', extensions: ext }],
+    });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+
+    const contenido = fs.readFileSync(filePaths[0], 'utf8').trim();
+    if (tipo === 'key' && !contenido.includes('PRIVATE KEY-----')) {
+      throw new Error('El archivo seleccionado no contiene una clave privada PEM válida.');
+    }
+    if (tipo !== 'key' && !contenido.includes('BEGIN CERTIFICATE-----')) {
+      throw new Error('El archivo seleccionado no contiene un certificado X.509 PEM válido.');
+    }
+
+    const claveDb = tipo === 'key' ? 'arca_key_pem' : 'arca_cert_pem';
+    await query(
+      'INSERT INTO configuracion (clave, valor) VALUES (?, ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)',
+      [claveDb, contenido]
+    );
+    cluster.notifyDataMutated('configuracion');
+    return { ok: true };
+  });
+
+  ipcMain.handle('cluster:estado', () => cluster.getClusterStatus());
+}
+
+module.exports = { registerConfiguracionHandlers };
+==================== src/main/ipc/productos.handlers.js ====================
+const { ipcMain } = require('electron');
+const { query, calcularPaginacion, queryPaginada } = require('../database');
+const cluster = require('../lan-cluster');
+
+function normalizarAlicuotaIva(valor) {
+  if (valor === null || valor === undefined || valor === '') return 21;
+  const num = Number(valor);
+  return Number.isFinite(num) ? num : 21;
+}
+
+function normalizarNumero(valor, defecto = 0) {
+  if (valor === null || valor === undefined || valor === '') return defecto;
+  const num = Number(valor);
+  return Number.isFinite(num) ? num : defecto;
+}
+
+function registerProductosHandlers() {
+  ipcMain.handle('productos:listar', async (_event, filtros = {}) => {
+    const params = [];
+    const conditions = [];
+
+    if (filtros.busqueda) {
+      conditions.push('(nombre LIKE ? OR codigo_barras LIKE ?)');
+      const like = `%${filtros.busqueda}%`;
+      params.push(like, like);
+    }
+
+    if (filtros.proveedor_id) {
+      conditions.push('proveedor_id = ?');
+      params.push(filtros.proveedor_id);
+    }
+
+    if (filtros.stock_critico) {
+      conditions.push('stock <= stock_minimo');
+    }
+
+    const whereClause = conditions.length > 0 ? ' WHERE ' + conditions.join(' AND ') : '';
+    const paginacion = calcularPaginacion(filtros);
+
+    if (paginacion) {
+      return await queryPaginada(
+        `SELECT * FROM v_productos${whereClause} ORDER BY nombre ASC`,
+        `SELECT COUNT(*) AS total FROM v_productos${whereClause}`,
+        params,
+        paginacion
+      );
+    }
+
+    const [rows] = await query(`SELECT * FROM v_productos${whereClause} ORDER BY nombre ASC`, params);
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
+  });
+
+  ipcMain.handle('productos:obtener', async (_event, id) => {
+    const [rows] = await query('SELECT * FROM v_productos WHERE id = ?', [id]);
+    if (rows.length === 0) throw new Error('Producto no encontrado.');
+    return rows[0];
+  });
+
+  ipcMain.handle('productos:buscar-codigo', async (_event, codigo) => {
+    if (!codigo || codigo.trim() === '') throw new Error('El código de barras es requerido.');
+    const [rows] = await query('SELECT * FROM v_productos WHERE codigo_barras = ?', [codigo.trim()]);
+    return rows.length === 0 ? null : rows[0];
+  });
+
+  ipcMain.handle('productos:crear', async (_event, data) => {
+    const { codigo_barras, nombre, costo, precio_venta, alicuota_iva, stock, stock_minimo, proveedor_id } = data;
+    if (!nombre || nombre.trim() === '') throw new Error('El nombre del producto es requerido.');
+
+    if (codigo_barras && codigo_barras.trim() !== '') {
+      const [existing] = await query(
+        'SELECT id FROM productos WHERE codigo_barras = ? AND deleted_at IS NULL',
+        [codigo_barras.trim()]
+      );
+      if (existing.length > 0) {
+        throw new Error(`Ya existe un producto activo con el código "${codigo_barras}".`);
+      }
+    }
+
+    const [result] = await query(
+      `INSERT INTO productos (codigo_barras, nombre, costo, precio_venta, alicuota_iva, stock, stock_minimo, proveedor_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        codigo_barras?.trim() || null,
+        nombre.trim(),
+        normalizarNumero(costo, 0),
+        normalizarNumero(precio_venta, 0),
+        normalizarAlicuotaIva(alicuota_iva),
+        normalizarNumero(stock, 0),
+        normalizarNumero(stock_minimo, 5),
+        proveedor_id || null,
+      ]
+    );
+
+    cluster.notifyDataMutated('productos');
+    return { id: result.insertId, success: true };
+  });
+
+  ipcMain.handle('productos:actualizar', async (_event, data) => {
+    const { id, codigo_barras, nombre, costo, precio_venta, alicuota_iva, stock, stock_minimo, proveedor_id } = data;
+    if (!id) throw new Error('El ID del producto es requerido.');
+    if (!nombre || nombre.trim() === '') throw new Error('El nombre es requerido.');
+
+    if (codigo_barras && codigo_barras.trim() !== '') {
+      const [existing] = await query(
+        'SELECT id FROM productos WHERE codigo_barras = ? AND id != ? AND deleted_at IS NULL',
+        [codigo_barras.trim(), id]
+      );
+      if (existing.length > 0) {
+        throw new Error(`Ya existe otro producto activo con el código "${codigo_barras}".`);
+      }
+    }
+
+    const [result] = await query(
+      `UPDATE productos
+       SET codigo_barras = ?, nombre = ?, costo = ?, precio_venta = ?, alicuota_iva = ?,
+           stock = ?, stock_minimo = ?, proveedor_id = ?
+       WHERE id = ? AND deleted_at IS NULL`,
+      [
+        codigo_barras?.trim() || null,
+        nombre.trim(),
+        normalizarNumero(costo, 0),
+        normalizarNumero(precio_venta, 0),
+        normalizarAlicuotaIva(alicuota_iva),
+        normalizarNumero(stock, 0),
+        normalizarNumero(stock_minimo, 5),
+        proveedor_id || null,
+        id,
+      ]
+    );
+
+    if (result.affectedRows === 0) throw new Error('Producto no encontrado o ya eliminado.');
+
+    cluster.notifyDataMutated('productos');
+    return { success: true };
+  });
+
+  ipcMain.handle('productos:eliminar', async (_event, id) => {
+    if (!id) throw new Error('El ID del producto es requerido.');
+
+    const [result] = await query(
+      'UPDATE productos SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
+      [id]
+    );
+    if (result.affectedRows === 0) throw new Error('Producto no encontrado o ya eliminado.');
+
+    cluster.notifyDataMutated('productos');
+    return { success: true };
+  });
+}
+
+module.exports = { registerProductosHandlers };
+==================== src/main/ipc/proveedores.handlers.js ====================
+const { ipcMain } = require('electron');
+const { query, calcularPaginacion, queryPaginada } = require('../database');
+const cluster = require('../lan-cluster');
+
+function normalizarSoloDigitos(valor) {
+  if (valor === null || valor === undefined) return '';
+  return String(valor).replace(/\D/g, '');
+}
+
+function validarDatosProveedor({ telefono, cuit }) {
+  const telLimpio = normalizarSoloDigitos(telefono);
+  const cuitLimpio = normalizarSoloDigitos(cuit);
+
+  if (telLimpio && (telLimpio.length < 6 || telLimpio.length > 20)) {
+    throw new Error('El teléfono debe contener solo números (entre 6 y 20 dígitos).');
+  }
+
+  if (cuitLimpio && (cuitLimpio.length < 7 || cuitLimpio.length > 11)) {
+    throw new Error('El CUIT/DNI debe contener entre 7 y 11 dígitos numéricos sin guiones.');
+  }
+
+  return {
+    telefono: telLimpio || null,
+    cuit: cuitLimpio || null,
+  };
+}
+
+function registerProveedoresHandlers() {
+  ipcMain.handle('proveedores:listar', async (_event, filtros = {}) => {
+    const params = [];
+    const conditions = [];
+
+    if (filtros.busqueda) {
+      conditions.push('(razon_social LIKE ? OR contacto LIKE ? OR telefono LIKE ? OR cuit LIKE ?)');
+      const like = `%${filtros.busqueda}%`;
+      params.push(like, like, like, like);
+    }
+
+    const whereClause = conditions.length > 0 ? ' WHERE ' + conditions.join(' AND ') : '';
+    const paginacion = calcularPaginacion(filtros);
+
+    if (paginacion) {
+      return await queryPaginada(
+        `SELECT * FROM v_proveedores${whereClause} ORDER BY razon_social ASC`,
+        `SELECT COUNT(*) AS total FROM v_proveedores${whereClause}`,
+        params,
+        paginacion
+      );
+    }
+
+    const [rows] = await query(`SELECT * FROM v_proveedores${whereClause} ORDER BY razon_social ASC`, params);
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
+  });
+
+  ipcMain.handle('proveedores:obtener', async (_event, id) => {
+    const [rows] = await query('SELECT * FROM v_proveedores WHERE id = ?', [id]);
+    if (rows.length === 0) throw new Error('Proveedor no encontrado.');
+    return rows[0];
+  });
+
+  ipcMain.handle('proveedores:crear', async (_event, data) => {
+    const { razon_social, contacto, telefono, cuit, observaciones } = data;
+    if (!razon_social || razon_social.trim() === '') {
+      throw new Error('La razón social es requerida.');
+    }
+
+    const limpios = validarDatosProveedor({ telefono, cuit });
+
+    if (limpios.cuit) {
+      const [existing] = await query(
+        'SELECT id FROM proveedores WHERE cuit = ? AND deleted_at IS NULL',
+        [limpios.cuit]
+      );
+      if (existing.length > 0) {
+        throw new Error(`Ya existe un proveedor activo con el CUIT/DNI "${limpios.cuit}".`);
+      }
+    }
+
+    const [result] = await query(
+      'INSERT INTO proveedores (razon_social, contacto, telefono, cuit, observaciones) VALUES (?, ?, ?, ?, ?)',
+      [
+        razon_social.trim(),
+        contacto?.trim() || null,
+        limpios.telefono,
+        limpios.cuit,
+        observaciones?.trim() || null,
+      ]
+    );
+    cluster.notifyDataMutated('proveedores');
+    return { id: result.insertId, success: true };
+  });
+
+  ipcMain.handle('proveedores:actualizar', async (_event, data) => {
+    const { id, razon_social, contacto, telefono, cuit, observaciones } = data;
+    if (!id) throw new Error('El ID del proveedor es requerido.');
+    if (!razon_social || razon_social.trim() === '') {
+      throw new Error('La razón social es requerida.');
+    }
+
+    const limpios = validarDatosProveedor({ telefono, cuit });
+
+    if (limpios.cuit) {
+      const [existing] = await query(
+        'SELECT id FROM proveedores WHERE cuit = ? AND id != ? AND deleted_at IS NULL',
+        [limpios.cuit, id]
+      );
+      if (existing.length > 0) {
+        throw new Error(`Ya existe otro proveedor activo con el CUIT/DNI "${limpios.cuit}".`);
+      }
+    }
+
+    const [result] = await query(
+      'UPDATE proveedores SET razon_social = ?, contacto = ?, telefono = ?, cuit = ?, observaciones = ? WHERE id = ? AND deleted_at IS NULL',
+      [
+        razon_social.trim(),
+        contacto?.trim() || null,
+        limpios.telefono,
+        limpios.cuit,
+        observaciones?.trim() || null,
+        id,
+      ]
+    );
+    if (result.affectedRows === 0) throw new Error('Proveedor no encontrado o ya eliminado.');
+
+    cluster.notifyDataMutated('proveedores');
+    return { success: true };
+  });
+
+  ipcMain.handle('proveedores:eliminar', async (_event, id) => {
+    if (!id) throw new Error('El ID del proveedor es requerido.');
+
+    const [productos] = await query(
+      'SELECT COUNT(*) AS total FROM productos WHERE proveedor_id = ? AND deleted_at IS NULL',
+      [id]
+    );
+    if (productos[0].total > 0) {
+      throw new Error(`No se puede eliminar: tiene ${productos[0].total} producto(s) activo(s) asociado(s).`);
+    }
+
+    const [result] = await query(
+      'UPDATE proveedores SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL',
+      [id]
+    );
+    if (result.affectedRows === 0) throw new Error('Proveedor no encontrado o ya eliminado.');
+
+    cluster.notifyDataMutated('proveedores');
+    return { success: true };
+  });
+}
+
+module.exports = { registerProveedoresHandlers };
+==================== src/main/ipc/compras.handlers.js ====================
+const { ipcMain } = require('electron');
+const crypto = require('crypto');
+const { query, withTransaction, calcularPaginacion, queryPaginada } = require('../database');
+const cluster = require('../lan-cluster');
+
+function registerComprasHandlers() {
+  ipcMain.handle('compras:listar', async (_event, filtros = {}) => {
+    const params = [];
+    const conditions = [];
+
+    if (filtros.fecha_desde) {
+      conditions.push('fecha >= ?');
+      params.push(`${filtros.fecha_desde} 00:00:00`);
+    }
+    if (filtros.fecha_hasta) {
+      conditions.push('fecha <= ?');
+      params.push(`${filtros.fecha_hasta} 23:59:59`);
+    }
+    if (filtros.proveedor_id) {
+      conditions.push('proveedor_id = ?');
+      params.push(filtros.proveedor_id);
+    }
+
+    const whereClause = conditions.length > 0 ? ' WHERE ' + conditions.join(' AND ') : '';
+    const paginacion = calcularPaginacion(filtros);
+
+    if (paginacion) {
+      return await queryPaginada(
+        `SELECT * FROM v_compras${whereClause} ORDER BY fecha DESC`,
+        `SELECT COUNT(*) AS total FROM v_compras${whereClause}`,
+        params,
+        paginacion
+      );
+    }
+
+    const [rows] = await query(`SELECT * FROM v_compras${whereClause} ORDER BY fecha DESC`, params);
+    return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
+  });
+
+  ipcMain.handle('compras:obtener', async (_event, id) => {
+    const [cabecera] = await query('SELECT * FROM v_compras WHERE id = ?', [id]);
+    if (cabecera.length === 0) throw new Error('Compra no encontrada.');
+
+    const [detalle] = await query(
+      `SELECT cd.*, p.nombre AS producto_nombre, p.codigo_barras
+       FROM compras_detalle cd
+       INNER JOIN productos p ON cd.producto_id = p.id
+       WHERE cd.compra_id = ?`,
+      [id]
+    );
+
+    return { ...cabecera[0], items: detalle };
+  });
+
+  ipcMain.handle('compras:crear', async (_event, data) => {
+    const { uuid_operacion, proveedor_id, observaciones, items } = data;
+    if (!proveedor_id) throw new Error('El proveedor es requerido.');
+    if (!Array.isArray(items) || items.length === 0) throw new Error('Debe agregar al menos un ítem.');
+
+    let total = 0;
+    for (const item of items) {
+      if (!item.producto_id) throw new Error('Cada ítem debe tener un producto.');
+      if (!item.cantidad || Number(item.cantidad) <= 0) throw new Error('La cantidad debe ser mayor a 0.');
+      if (item.costo_unitario === undefined || Number(item.costo_unitario) < 0) {
+        throw new Error('El costo unitario debe ser mayor o igual a 0.');
+      }
+      total += Number(item.cantidad) * Number(item.costo_unitario);
+    }
+    total = Number(total.toFixed(2));
+
+    const opUuid = uuid_operacion || crypto.randomUUID();
+    const terminalId = cluster.nodeIdentity.terminalName;
+    const sortedItems = [...items].sort((a, b) => Number(a.producto_id) - Number(b.producto_id));
+
+    let result;
+    try {
+      result = await withTransaction(async (conn) => {
+        // Idempotencia ante reintentos de failover
+        const [existing] = await conn.query(
+          'SELECT id, total FROM compras WHERE uuid_operacion = ? LIMIT 1',
+          [opUuid]
+        );
+        if (existing.length > 0) {
+          return { id: existing[0].id, total: Number(existing[0].total), success: true, duplicadoEvitado: true };
+        }
+
+        // Bloqueo ordenado en productos para evitar deadlocks con ventas concurrentes
+        for (const item of sortedItems) {
+          const [prodRows] = await conn.query(
+            'SELECT id, deleted_at FROM productos WHERE id = ? FOR UPDATE',
+            [item.producto_id]
+          );
+          if (!prodRows[0] || prodRows[0].deleted_at) {
+            throw new Error(`El producto #${item.producto_id} no existe o fue eliminado.`);
+          }
+        }
+
+        const [cabeceraResult] = await conn.execute(
+          'INSERT INTO compras (uuid_operacion, terminal_id, proveedor_id, total, observaciones) VALUES (?, ?, ?, ?, ?)',
+          [opUuid, terminalId, proveedor_id, total, observaciones || null]
+        );
+        const compraId = cabeceraResult.insertId;
+
+        for (const item of sortedItems) {
+          await conn.execute(
+            'INSERT INTO compras_detalle (compra_id, producto_id, cantidad, costo_unitario) VALUES (?, ?, ?, ?)',
+            [compraId, item.producto_id, Number(item.cantidad), Number(item.costo_unitario)]
+          );
+          await conn.execute(
+            'UPDATE productos SET stock = stock + ?, costo = ? WHERE id = ?',
+            [Number(item.cantidad), Number(item.costo_unitario), item.producto_id]
+          );
+        }
+
+        return { id: compraId, total, success: true };
+      });
+    } catch (err) {
+      if (err?.code === 'ER_DUP_ENTRY') {
+        const [existing] = await query(
+          'SELECT id, total FROM compras WHERE uuid_operacion = ? LIMIT 1',
+          [opUuid]
+        );
+        if (existing.length > 0) {
+          return { id: existing[0].id, total: Number(existing[0].total), success: true, duplicadoEvitado: true };
+        }
+      }
+      throw err;
+    }
+
+    cluster.notifyDataMutated('compras');
+    cluster.notifyDataMutated('productos');
+    return result;
+  });
+}
+
+module.exports = { registerComprasHandlers };
+==================== src/main/ipc/reportes.handlers.js ====================
+const { ipcMain, dialog, BrowserWindow } = require('electron');
+const ExcelJS = require('exceljs');
+const { query } = require('../database');
+
+function buildVentasWhere({ fechaDesde, fechaHasta, terminalId, metodoPago }) {
+  const conditions = ['1 = 1'];
+  const params = [];
+
+  if (fechaDesde) {
+    conditions.push('v.fecha >= ?');
+    params.push(`${fechaDesde} 00:00:00`);
+  }
+  if (fechaHasta) {
+    conditions.push('v.fecha < DATE_ADD(?, INTERVAL 1 DAY)');
+    params.push(fechaHasta);
+  }
+  if (terminalId && terminalId !== 'TODAS') {
+    if (terminalId === 'SIN ASIGNAR') {
+      conditions.push("(v.terminal_id IS NULL OR v.terminal_id = '')");
+    } else {
+      conditions.push('v.terminal_id = ?');
+      params.push(terminalId);
+    }
+  }
+  if (metodoPago && metodoPago !== 'TODOS') {
+    conditions.push('LOWER(v.metodo_pago) = LOWER(?)');
+    params.push(metodoPago);
+  }
+
+  return { whereSql: conditions.join(' AND '), params };
+}
+
+function isRangoAnual(fechaDesde, fechaHasta) {
+  if (!fechaDesde || !fechaHasta) return false;
+  const d1 = new Date(`${fechaDesde}T00:00:00`);
+  const d2 = new Date(`${fechaHasta}T00:00:00`);
+  if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) return false;
+  const diffDias = Math.abs(d2 - d1) / (1000 * 60 * 60 * 24);
+  return diffDias > 62;
+}
+
+function registerReportesHandlers() {
+  // ── Handlers usados por el Dashboard ──────────────────────────
+  ipcMain.handle('reportes:ingresos-dia', async () => {
+    const [rows] = await query(`
+      SELECT
+        CASE WHEN LOWER(metodo_pago) = 'efectivo' THEN 'Efectivo' ELSE 'Transferencia' END AS grupo,
+        COUNT(*) AS cantidad_ventas,
+        COALESCE(SUM(total), 0) AS total
+      FROM ventas
+      WHERE fecha >= CURDATE() AND fecha < CURDATE() + INTERVAL 1 DAY
+      GROUP BY grupo
+    `);
+
+    const res = {
+      Efectivo: { total: 0, cantidad_ventas: 0 },
+      Transferencia: { total: 0, cantidad_ventas: 0 },
+      total_general: 0,
+    };
+
+    for (const r of rows) {
+      res[r.grupo] = {
+        total: Number(r.total) || 0,
+        cantidad_ventas: Number(r.cantidad_ventas) || 0,
+      };
+      res.total_general += Number(r.total) || 0;
+    }
+
+    return res;
+  });
+
+  ipcMain.handle('reportes:ingresos-mes', async () => {
+    const [rows] = await query(`
+      SELECT
+        CASE WHEN LOWER(metodo_pago) = 'efectivo' THEN 'Efectivo' ELSE 'Transferencia' END AS grupo,
+        COUNT(*) AS cantidad_ventas,
+        COALESCE(SUM(total), 0) AS total
+      FROM ventas
+      WHERE fecha >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+        AND fecha < DATE_FORMAT(CURDATE() + INTERVAL 1 MONTH, '%Y-%m-01')
+      GROUP BY grupo
+    `);
+
+    const res = {
+      Efectivo: { total: 0, cantidad_ventas: 0 },
+      Transferencia: { total: 0, cantidad_ventas: 0 },
+      total_general: 0,
+    };
+
+    for (const r of rows) {
+      res[r.grupo] = {
+        total: Number(r.total) || 0,
+        cantidad_ventas: Number(r.cantidad_ventas) || 0,
+      };
+      res.total_general += Number(r.total) || 0;
+    }
+
+    return res;
+  });
+
+  ipcMain.handle('reportes:top-productos', async () => {
+    const [rows] = await query(`
+      SELECT
+        p.nombre,
+        p.codigo_barras,
+        COALESCE(SUM(vd.cantidad), 0) AS total_vendido,
+        COALESCE(SUM(vd.subtotal), 0) AS total_facturado
+      FROM ventas_detalle vd
+      INNER JOIN ventas v ON v.id = vd.venta_id
+      INNER JOIN productos p ON p.id = vd.producto_id
+      WHERE v.fecha >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+        AND v.fecha < DATE_FORMAT(CURDATE() + INTERVAL 1 MONTH, '%Y-%m-01')
+      GROUP BY p.id, p.nombre, p.codigo_barras
+      ORDER BY total_vendido DESC
+      LIMIT 5
+    `);
+    return rows;
+  });
+
+  ipcMain.handle('reportes:stock-critico', async () => {
+    const [rows] = await query(`
+      SELECT id, nombre, codigo_barras, stock, stock_minimo
+      FROM v_productos
+      WHERE stock <= stock_minimo
+      ORDER BY stock ASC, nombre ASC
+    `);
+    return rows;
+  });
+
+  // ── Reporte Analítico Completo (Listas + Gráficos) ────────────
+  ipcMain.handle('reportes:resumen', async (_event, filtros = {}) => {
+    const { whereSql, params } = buildVentasWhere(filtros);
+    const agruparPorMes = isRangoAnual(filtros.fechaDesde, filtros.fechaHasta);
+
+    const [[kpis]] = await query(
+      `SELECT
+        COUNT(DISTINCT v.id) AS cantidad_ventas,
+        COALESCE(SUM(v.subtotal), 0) AS facturacion_bruta,
+        COALESCE(SUM(v.total), 0) AS facturacion_neta,
+        COALESCE(AVG(v.total), 0) AS ticket_promedio,
+        COALESCE(MIN(v.total), 0) AS venta_minima,
+        COALESCE(MAX(v.total), 0) AS venta_maxima
+       FROM ventas v
+       WHERE ${whereSql}`,
+      params
+    );
+
+    const [[rentabilidad]] = await query(
+      `SELECT
+        COALESCE(SUM(vd.costo_unitario * vd.cantidad), 0) AS costo_mercaderia
+       FROM ventas_detalle vd
+       INNER JOIN ventas v ON v.id = vd.venta_id
+       WHERE ${whereSql}`,
+      params
+    );
+
+    const serieSql = agruparPorMes
+      ? `SELECT
+          DATE_FORMAT(v.fecha, '%Y-%m') AS clave,
+          DATE_FORMAT(v.fecha, '%m/%Y') AS etiqueta,
+          COUNT(*) AS operaciones,
+          COALESCE(SUM(v.total), 0) AS ingresos
+         FROM ventas v
+         WHERE ${whereSql}
+         GROUP BY DATE_FORMAT(v.fecha, '%Y-%m'), DATE_FORMAT(v.fecha, '%m/%Y')
+         ORDER BY clave ASC`
+      : `SELECT
+          DATE_FORMAT(v.fecha, '%Y-%m-%d') AS clave,
+          DATE_FORMAT(v.fecha, '%d/%m') AS etiqueta,
+          COUNT(*) AS operaciones,
+          COALESCE(SUM(v.total), 0) AS ingresos
+         FROM ventas v
+         WHERE ${whereSql}
+         GROUP BY DATE_FORMAT(v.fecha, '%Y-%m-%d'), DATE_FORMAT(v.fecha, '%d/%m')
+         ORDER BY clave ASC`;
+
+    const [serieTemporal] = await query(serieSql, params);
+
+    const [porMetodo] = await query(
+      `SELECT
+        COALESCE(NULLIF(v.metodo_pago, ''), 'Otro') AS metodo_pago,
+        COUNT(*) AS operaciones,
+        COALESCE(SUM(v.total), 0) AS total
+       FROM ventas v
+       WHERE ${whereSql}
+       GROUP BY metodo_pago
+       ORDER BY total DESC`,
+      params
+    );
+
+    const [porTerminal] = await query(
+      `SELECT
+        COALESCE(NULLIF(v.terminal_id, ''), 'SIN ASIGNAR') AS terminal_id,
+        COUNT(*) AS operaciones,
+        COALESCE(AVG(v.total), 0) AS ticket_promedio,
+        COALESCE(SUM(v.total), 0) AS total
+       FROM ventas v
+       WHERE ${whereSql}
+       GROUP BY terminal_id
+       ORDER BY total DESC, operaciones DESC
+       LIMIT 10`,
+      params
+    );
+
+    const [topProductos] = await query(
+      `SELECT
+        p.id,
+        p.nombre AS producto_nombre,
+        p.codigo_barras,
+        COALESCE(SUM(vd.cantidad), 0) AS unidades_vendidas,
+        COALESCE(SUM(vd.subtotal), 0) AS ingresos,
+        COALESCE(SUM((vd.precio_unitario - vd.costo_unitario) * vd.cantidad), 0) AS ganancia
+       FROM ventas_detalle vd
+       INNER JOIN ventas v ON v.id = vd.venta_id
+       INNER JOIN productos p ON p.id = vd.producto_id
+       WHERE ${whereSql}
+       GROUP BY p.id, p.nombre, p.codigo_barras
+       ORDER BY unidades_vendidas DESC, ingresos DESC
+       LIMIT 10`,
+      params
+    );
+
+    const [[inventario]] = await query(
+      `SELECT
+        COALESCE(SUM(stock * costo), 0) AS valor_costo,
+        COALESCE(SUM(stock * precio_venta), 0) AS valor_venta
+       FROM v_productos`
+    );
+
+    const [terminalesDisponibles] = await query(
+      `SELECT DISTINCT COALESCE(NULLIF(terminal_id, ''), 'SIN ASIGNAR') AS terminal_id
+       FROM ventas
+       ORDER BY terminal_id ASC`
+    );
+
+    const facturacionNeta = Number(kpis.facturacion_neta) || 0;
+    const costoMercaderia = Number(rentabilidad.costo_mercaderia) || 0;
+
+    return {
+      ok: true,
+      agrupacionTemporal: agruparPorMes ? 'mes' : 'dia',
+      kpis: {
+        cantidad_ventas: Number(kpis.cantidad_ventas) || 0,
+        facturacion_bruta: Number(kpis.facturacion_bruta) || 0,
+        facturacion_neta: facturacionNeta,
+        ticket_promedio: Number(kpis.ticket_promedio) || 0,
+        venta_minima: Number(kpis.venta_minima) || 0,
+        venta_maxima: Number(kpis.venta_maxima) || 0,
+        costo_mercaderia: costoMercaderia,
+        ganancia_neta: Number((facturacionNeta - costoMercaderia).toFixed(2)),
+      },
+      serieTemporal: serieTemporal.map((s) => ({
+        etiqueta: s.etiqueta,
+        operaciones: Number(s.operaciones) || 0,
+        ingresos: Number(s.ingresos) || 0,
+      })),
+      porMetodo: porMetodo.map((m) => ({
+        metodo_pago: m.metodo_pago,
+        operaciones: Number(m.operaciones) || 0,
+        total: Number(m.total) || 0,
+      })),
+      porTerminal: porTerminal.map((t) => ({
+        terminal_id: t.terminal_id,
+        operaciones: Number(t.operaciones) || 0,
+        ticket_promedio: Number(t.ticket_promedio) || 0,
+        total: Number(t.total) || 0,
+      })),
+      topProductos: topProductos.map((p) => ({
+        producto_nombre: p.producto_nombre,
+        codigo_barras: p.codigo_barras || '',
+        unidades_vendidas: Number(p.unidades_vendidas) || 0,
+        ingresos: Number(p.ingresos) || 0,
+        ganancia: Number(p.ganancia) || 0,
+      })),
+      inventario: {
+        valor_costo: Number(inventario?.valor_costo) || 0,
+        valor_venta: Number(inventario?.valor_venta) || 0,
+      },
+      terminales: terminalesDisponibles.map((t) => t.terminal_id),
+    };
+  });
+
+  // ── Exportación Excel Contable ────────────────────────────────
+  ipcMain.handle('reportes:exportar-excel', async (event, filtros = {}) => {
+    const parentWindow = BrowserWindow.fromWebContents(event.sender);
+    const { fechaDesde, fechaHasta } = filtros;
+
+    const { canceled, filePath } = await dialog.showSaveDialog(parentWindow, {
+      title: 'Exportar Reporte de Ventas y Facturación',
+      defaultPath: `Reporte_Ventas_${fechaDesde || 'inicio'}_a_${fechaHasta || 'hoy'}.xlsx`,
+      filters: [{ name: 'Excel', extensions: ['xlsx'] }],
+    });
+
+    if (canceled || !filePath) return { ok: false, canceled: true };
+
+    const { whereSql, params } = buildVentasWhere(filtros);
+
+    const [ventas] = await query(
+      `SELECT v.id, v.fecha, v.terminal_id, v.cliente_nombre, v.cliente_doc_nro,
+              v.metodo_pago, v.subtotal, v.interes_pct, v.descuento_pct, v.total,
+              v.pto_vta, v.cbte_tipo, v.cbte_nro, v.cae,
+              COALESCE(costos.costo_total, 0) AS costo_total
+       FROM v_ventas v
+       LEFT JOIN (
+         SELECT venta_id, SUM(costo_unitario * cantidad) AS costo_total
+         FROM ventas_detalle
+         GROUP BY venta_id
+       ) costos ON costos.venta_id = v.id
+       WHERE ${whereSql}
+       ORDER BY v.fecha DESC`,
+      params
+    );
+
+    const [topProductos] = await query(
+      `SELECT
+        p.nombre AS producto_nombre,
+        COALESCE(SUM(vd.cantidad), 0) AS unidades_vendidas,
+        COALESCE(SUM(vd.subtotal), 0) AS ingresos,
+        COALESCE(SUM((vd.precio_unitario - vd.costo_unitario) * vd.cantidad), 0) AS ganancia
+       FROM ventas_detalle vd
+       INNER JOIN ventas v ON v.id = vd.venta_id
+       INNER JOIN productos p ON p.id = vd.producto_id
+       WHERE ${whereSql}
+       GROUP BY p.id, p.nombre
+       ORDER BY unidades_vendidas DESC, ingresos DESC
+       LIMIT 10`,
+      params
+    );
+
+    const [porTerminal] = await query(
+      `SELECT
+        COALESCE(NULLIF(v.terminal_id, ''), 'SIN ASIGNAR') AS terminal_id,
+        COUNT(*) AS operaciones,
+        COALESCE(SUM(v.total), 0) AS total
+       FROM v_ventas v
+       WHERE ${whereSql}
+       GROUP BY terminal_id
+       ORDER BY total DESC
+       LIMIT 10`,
+      params
+    );
+
+    const workbook = new ExcelJS.Workbook();
+
+    // Hoja 1: Detalle de Ventas
+    const sheet = workbook.addWorksheet('Ventas y Facturación');
+    sheet.columns = [
+      { header: 'ID Venta', key: 'id', width: 10 },
+      { header: 'Fecha', key: 'fecha', width: 20 },
+      { header: 'Caja', key: 'terminal_id', width: 14 },
+      { header: 'Cliente', key: 'cliente_nombre', width: 25 },
+      { header: 'CUIT/DNI', key: 'cliente_doc_nro', width: 15 },
+      { header: 'Medio Pago', key: 'metodo_pago', width: 15 },
+      { header: 'Subtotal', key: 'subtotal', width: 14 },
+      { header: 'Total', key: 'total', width: 14 },
+      { header: 'Costo (CMV)', key: 'costo', width: 14 },
+      { header: 'Ganancia Neta', key: 'ganancia', width: 15 },
+      { header: 'Comprobante ARCA', key: 'comprobante', width: 22 },
+      { header: 'CAE', key: 'cae', width: 18 },
+    ];
+    sheet.getRow(1).font = { bold: true };
+
+    for (const v of ventas) {
+      const comp = v.cae
+        ? `Tipo ${v.cbte_tipo} ${String(v.pto_vta).padStart(4, '0')}-${String(v.cbte_nro).padStart(8, '0')}`
+        : 'Ticket Interno';
+      const total = Number(v.total) || 0;
+      const costo = Number(v.costo_total) || 0;
+
+      const row = sheet.addRow({
+        id: v.id,
+        fecha: new Date(v.fecha).toLocaleString('es-AR'),
+        terminal_id: v.terminal_id || 'SIN ASIGNAR',
+        cliente_nombre: v.cliente_nombre || 'Consumidor Final',
+        cliente_doc_nro: v.cliente_doc_nro || '0',
+        metodo_pago: v.metodo_pago,
+        subtotal: Number(v.subtotal) || 0,
+        total,
+        costo,
+        ganancia: Number((total - costo).toFixed(2)),
+        comprobante: comp,
+        cae: v.cae || '-',
+      });
+
+      ['subtotal', 'total', 'costo', 'ganancia'].forEach((col) => {
+        row.getCell(col).numFmt = '$#,##0.00';
+      });
+    }
+
+    // Hoja 2: Rankings Top 10
+    const sheetRank = workbook.addWorksheet('Top 10 Productos y Cajas');
+    sheetRank.columns = [
+      { header: 'Puesto', key: 'puesto', width: 10 },
+      { header: 'Producto', key: 'producto', width: 32 },
+      { header: 'Unidades Vendidas', key: 'unidades', width: 18 },
+      { header: 'Ingresos', key: 'ingresos', width: 16 },
+      { header: 'Ganancia', key: 'ganancia', width: 16 },
+    ];
+    sheetRank.getRow(1).font = { bold: true };
+
+    topProductos.forEach((p, idx) => {
+      const r = sheetRank.addRow({
+        puesto: idx + 1,
+        producto: p.producto_nombre,
+        unidades: Number(p.unidades_vendidas) || 0,
+        ingresos: Number(p.ingresos) || 0,
+        ganancia: Number(p.ganancia) || 0,
+      });
+      r.getCell('ingresos').numFmt = '$#,##0.00';
+      r.getCell('ganancia').numFmt = '$#,##0.00';
+    });
+
+    sheetRank.addRow({});
+    const headerCajas = sheetRank.addRow({
+      puesto: 'Puesto',
+      producto: 'Vendedor / Caja',
+      unidades: 'Operaciones',
+      ingresos: 'Total Recaudado',
+    });
+    headerCajas.font = { bold: true };
+
+    porTerminal.forEach((t, idx) => {
+      const r = sheetRank.addRow({
+        puesto: idx + 1,
+        producto: t.terminal_id,
+        unidades: Number(t.operaciones) || 0,
+        ingresos: Number(t.total) || 0,
+      });
+      r.getCell('ingresos').numFmt = '$#,##0.00';
+    });
+
+    await workbook.xlsx.writeFile(filePath);
+    return { ok: true, filePath };
+  });
+}
+
+module.exports = { registerReportesHandlers };
+==================== src/renderer/js/pages/dashboard.js ====================
+// ============================================================
+// src/renderer/js/pages/dashboard.js
+// Dashboard con tarjetas de altura fija y Stock Crítico paginado de a 5
+// ============================================================
+
+window.Pages = window.Pages || {};
+
+window.Pages.dashboard = {
+  stockCriticoItems: [],
+  stockCriticoPagina: 1,
+  stockCriticoLimite: 5,
+
+  render() {
+    return `
+      <div class="page-container">
+        <div class="page-header">
+          <div class="page-header-left">
+            <div class="page-header-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
+                <rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="page-title">Dashboard</h1>
+              <p class="page-subtitle">Resumen del negocio</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Alerta de Clave Maestra no configurada -->
+        <div id="dashboard-security-alert" class="hidden" style="margin-bottom: 16px;"></div>
+
+        <!-- Métricas del día -->
+        <div class="metrics-grid" id="metrics-grid">
+          <div class="metric-card accent-green">
+            <div class="metric-label">Efectivo Hoy</div>
+            <div class="metric-value" id="metric-efectivo-dia">$ 0</div>
+            <div class="metric-sub" id="metric-efectivo-dia-qty">0 ventas</div>
+          </div>
+          <div class="metric-card accent-blue">
+            <div class="metric-label">Transferencia Hoy</div>
+            <div class="metric-value" id="metric-transferencia-dia">$ 0</div>
+            <div class="metric-sub" id="metric-transferencia-dia-qty">0 ventas</div>
+          </div>
+          <div class="metric-card accent-orange">
+            <div class="metric-label">Total Hoy</div>
+            <div class="metric-value" id="metric-total-dia">$ 0</div>
+            <div class="metric-sub">Todas las ventas del día</div>
+          </div>
+          <div class="metric-card accent-red">
+            <div class="metric-label">Total Mes</div>
+            <div class="metric-value" id="metric-total-mes">$ 0</div>
+            <div class="metric-sub" id="metric-total-mes-qty">0 ventas</div>
+          </div>
+        </div>
+
+        <!-- Grid inferior con altura fija en ambas tarjetas -->
+        <div class="dashboard-grid" style="align-items:stretch;">
+          <!-- Top 5 productos -->
+          <div class="card" style="height:415px; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="card-header" style="flex-shrink:0;">
+              <span class="card-title">🏆 Top 5 Productos del Mes</span>
+            </div>
+            <div class="card-body" style="padding:0; flex:1; overflow:hidden;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Producto</th>
+                    <th class="text-right">Vendidos</th>
+                    <th class="text-right">Facturado</th>
+                  </tr>
+                </thead>
+                <tbody id="top-productos-body">
+                  <tr><td colspan="4" class="table-empty"><p>Cargando...</p></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Stock crítico paginado de a 5 con altura fija -->
+          <div class="card" style="height:415px; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="card-header" style="flex-shrink:0;">
+              <span class="card-title">⚠️ Stock Crítico</span>
+              <span class="badge badge-danger" id="stock-critico-count">0</span>
+            </div>
+            <div class="card-body" style="padding:0; flex:1; display:flex; flex-direction:column; justify-content:space-between; overflow:hidden;" id="stock-critico-list">
+              <div class="table-empty"><p>Cargando...</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  },
+
+  renderSecurityAlert() {
+    const alertBox = document.getElementById('dashboard-security-alert');
+    if (!alertBox) return;
+
+    alertBox.classList.remove('hidden');
+    alertBox.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;
+                  padding:12px 16px; border-radius:10px; background:#fffbeb; border:1px solid #f59e0b; color:#92400e;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <span style="font-size:20px; line-height:1;">⚠️</span>
+          <div style="font-size:13.5px; line-height:1.4;">
+            <strong>Clave Maestra de Recuperación sin configurar:</strong>
+            Definí una clave de respaldo para poder restablecer el acceso de Administrador si olvidás tu contraseña.
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-ir-config-clave" style="white-space:nowrap;">
+          Configurar ahora
+        </button>
+      </div>
+    `;
+
+    document.getElementById('btn-ir-config-clave')?.addEventListener('click', () => {
+      if (typeof App.navigate === 'function') {
+        App.navigate('configuracion');
+      } else {
+        document.querySelector('[data-page="configuracion"]')?.click();
+      }
+    });
+  },
+
+  renderStockCritico() {
+    const stockList = document.getElementById('stock-critico-list');
+    const countBadge = document.getElementById('stock-critico-count');
+    if (!stockList) return;
+
+    const total = this.stockCriticoItems.length;
+    if (countBadge) countBadge.textContent = total;
+
+    if (total === 0) {
+      stockList.innerHTML = `
+        <div class="table-empty" style="padding:32px; margin:auto;">
+          <p class="text-success">✓ Todos los productos tienen stock suficiente</p>
+        </div>`;
+      return;
+    }
+
+    const limite = this.stockCriticoLimite;
+    const totalPaginas = Math.max(1, Math.ceil(total / limite));
+    if (this.stockCriticoPagina > totalPaginas) this.stockCriticoPagina = totalPaginas;
+    if (this.stockCriticoPagina < 1) this.stockCriticoPagina = 1;
+
+    const inicio = (this.stockCriticoPagina - 1) * limite;
+    const fin = Math.min(inicio + limite, total);
+    const paginaItems = this.stockCriticoItems.slice(inicio, fin);
+
+    const itemsHTML = paginaItems.map(p => {
+      const isCritical = parseFloat(p.stock) <= 0;
+      return `
+        <div class="alert-item" style="border-bottom:1px solid #cbd5e1; padding:9px 16px;">
+          <div class="alert-icon ${isCritical ? 'danger' : 'warning'}">
+            ${isCritical ? '🔴' : '🟡'}
+          </div>
+          <div class="alert-info">
+            <div class="alert-title">${App.escapeHtml(p.nombre)}</div>
+            <div class="alert-desc">
+              Stock: <strong class="${isCritical ? 'text-danger' : 'text-muted'}">${App.formatQty(p.stock)}</strong>
+              / Mín: ${App.formatQty(p.stock_minimo)}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const paginationHTML = totalPaginas > 1
+      ? `
+        <div style="display:flex; align-items:center; justify-content:center; gap:8px; padding:10px 16px; border-top:1px solid #cbd5e1; background:var(--bg); margin-top:auto; flex-shrink:0;">
+          <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-prev"
+                  ${this.stockCriticoPagina <= 1 ? 'disabled' : ''}
+                  style="padding:4px 12px; font-size:12px;">
+            ‹ Anterior
+          </button>
+          <span style="font-size:12px; font-weight:700; padding:4px 11px; border-radius:6px; background:var(--surface, #fff); border:1px solid #cbd5e1; color:var(--text);">
+            ${this.stockCriticoPagina} / ${totalPaginas}
+          </span>
+          <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-next"
+                  ${this.stockCriticoPagina >= totalPaginas ? 'disabled' : ''}
+                  style="padding:4px 12px; font-size:12px;">
+            Siguiente ›
+          </button>
+        </div>
+      `
+      : '';
+
+    stockList.innerHTML = `
+      <div style="flex:1; overflow:hidden;">${itemsHTML}</div>
+      ${paginationHTML}
+    `;
+
+    document.getElementById('stock-critico-prev')?.addEventListener('click', () => {
+      if (this.stockCriticoPagina > 1) {
+        this.stockCriticoPagina--;
+        this.renderStockCritico();
+      }
+    });
+
+    document.getElementById('stock-critico-next')?.addEventListener('click', () => {
+      if (this.stockCriticoPagina < totalPaginas) {
+        this.stockCriticoPagina++;
+        this.renderStockCritico();
+      }
+    });
+  },
+
+  async init() {
+    this.stockCriticoPagina = 1;
+
+    try {
+      const [ingresosDia, ingresosMes, topProductos, stockCritico, claveMaestra] = await Promise.all([
+        window.api.reportes.ingresosDia(),
+        window.api.reportes.ingresosMes(),
+        window.api.reportes.topProductos(),
+        window.api.reportes.stockCritico(),
+        window.api.config.obtener('clave_maestra_recuperacion').catch(() => ''),
+      ]);
+
+      const esAdmin = !App.user?.rol || /admin/i.test(App.user.rol);
+      if (esAdmin && !String(claveMaestra || '').trim()) {
+        this.renderSecurityAlert();
+      }
+
+      document.getElementById('metric-efectivo-dia').textContent =
+        App.formatCurrency(ingresosDia.Efectivo.total);
+      document.getElementById('metric-efectivo-dia-qty').textContent =
+        `${ingresosDia.Efectivo.cantidad_ventas} venta(s)`;
+
+      document.getElementById('metric-transferencia-dia').textContent =
+        App.formatCurrency(ingresosDia.Transferencia.total);
+      document.getElementById('metric-transferencia-dia-qty').textContent =
+        `${ingresosDia.Transferencia.cantidad_ventas} venta(s)`;
+
+      document.getElementById('metric-total-dia').textContent =
+        App.formatCurrency(ingresosDia.total_general);
+
+      const totalMesQty = ingresosMes.Efectivo.cantidad_ventas + ingresosMes.Transferencia.cantidad_ventas;
+      document.getElementById('metric-total-mes').textContent =
+        App.formatCurrency(ingresosMes.total_general);
+      document.getElementById('metric-total-mes-qty').textContent =
+        `${totalMesQty} venta(s) en el mes`;
+
+      const tbody = document.getElementById('top-productos-body');
+      if (topProductos.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" class="table-empty"><p>Sin ventas este mes</p></td></tr>';
+      } else {
+        tbody.innerHTML = topProductos.map((p, i) => `
+          <tr style="border-bottom:1px solid #cbd5e1;">
+            <td><span class="badge badge-primary">${i + 1}</span></td>
+            <td>
+              <div class="font-bold">${App.escapeHtml(p.nombre)}</div>
+              ${p.codigo_barras ? `<div class="text-muted" style="font-size:11px;">${App.escapeHtml(p.codigo_barras)}</div>` : ''}
+            </td>
+            <td class="text-right font-bold">${App.formatQty(p.total_vendido)}</td>
+            <td class="text-right text-primary font-bold">${App.formatCurrency(p.total_facturado)}</td>
+          </tr>
+        `).join('');
+      }
+
+      this.stockCriticoItems = Array.isArray(stockCritico) ? stockCritico : [];
+      this.renderStockCritico();
+    } catch (error) {
+      Toast.error('Error al cargar el dashboard: ' + error.message);
+    }
+  },
+};

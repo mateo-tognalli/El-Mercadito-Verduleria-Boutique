@@ -13,7 +13,10 @@ class MySQLEmbeddedManager {
     this.rootPassword = '';
     this.lanUser = 'mercadito_lan';
     this.lanPassword = 'MercaditoLAN_2026!Secure';
-    this.dbName = process.env.DB_NAME || 'el_mercadito';
+
+    const rawDbName = String(process.env.DB_NAME || 'el_mercadito').trim();
+    this.dbName = /^[a-zA-Z0-9_]+$/.test(rawDbName) ? rawDbName : 'el_mercadito';
+
     this.isRunning = false;
 
     this.binDir = paths.mysqlBinDir;
@@ -63,7 +66,7 @@ class MySQLEmbeddedManager {
                 `protocol=${protocol}`,
                 `localport=${port}`
               ],
-              () => {}
+              () => { }
             );
           }
         }
@@ -87,18 +90,20 @@ class MySQLEmbeddedManager {
         ],
         { windowsHide: true, stdio: 'ignore' }
       );
-    } catch {}
+    } catch { }
   }
 
   createBootstrapInitFile() {
     const initSqlPath = path.join(paths.userData, 'mysql-bootstrap-init.sql');
+    const escapedPass = this.lanPassword.replace(/'/g, "''");
     const sql = [
       "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '';",
       "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;",
       `CREATE DATABASE IF NOT EXISTS \`${this.dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
-      `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}';`,
-      `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}';`,
+      `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}';`,
+      `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}';`,
       `GRANT ALL PRIVILEGES ON \`${this.dbName}\`.* TO '${this.lanUser}'@'%' WITH GRANT OPTION;`,
+      `GRANT PROCESS ON *.* TO '${this.lanUser}'@'%';`,
       'FLUSH PRIVILEGES;'
     ].join('\n');
     fs.writeFileSync(initSqlPath, sql, 'utf8');
@@ -149,6 +154,19 @@ class MySQLEmbeddedManager {
       return { host: '127.0.0.1', port: this.port };
     }
 
+    if (!this.process && (await this.isPortOpen(this.port))) {
+      try {
+        await this.configureLanPrivileges();
+        this.isRunning = true;
+        this.ensureWindowsFirewallRule();
+        return { host: '127.0.0.1', port: this.port };
+      } catch {
+        // Si quedó un mysqld.exe propio colgado tras un cierre abrupto, liberarlo antes de reintentar
+        this.killOrphanProcess();
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+
     while (await this.isPortOpen(this.port)) {
       try {
         await this.configureLanPrivileges();
@@ -175,6 +193,7 @@ class MySQLEmbeddedManager {
       '--bind-address=0.0.0.0',
       '--character-set-server=utf8mb4',
       '--collation-server=utf8mb4_unicode_ci',
+      '--default-time-zone=-03:00',
       '--max-connections=150',
       '--innodb-flush-log-at-trx-commit=1',
       '--skip-name-resolve',
@@ -231,6 +250,7 @@ class MySQLEmbeddedManager {
 
   async configureLanPrivileges() {
     let conn;
+    const escapedPass = this.lanPassword.replace(/'/g, "''");
     try {
       conn = await mysql.createConnection({
         host: '127.0.0.1',
@@ -243,14 +263,15 @@ class MySQLEmbeddedManager {
         `CREATE DATABASE IF NOT EXISTS \`${this.dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
       );
       await conn.query(
-        `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}'`
+        `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}'`
       );
       await conn.query(
-        `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${this.lanPassword}'`
+        `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}'`
       );
       await conn.query(
         `GRANT ALL PRIVILEGES ON \`${this.dbName}\`.* TO '${this.lanUser}'@'%' WITH GRANT OPTION`
       );
+      await conn.query(`GRANT PROCESS ON *.* TO '${this.lanUser}'@'%'`);
       await conn.query('FLUSH PRIVILEGES');
     } finally {
       if (conn) await conn.end();
@@ -258,18 +279,34 @@ class MySQLEmbeddedManager {
   }
 
   async stop() {
-    if (!this.process) return;
+    const proc = this.process;
+    if (!proc) return;
+
+    const exitPromise = new Promise((resolve) => {
+      if (proc.exitCode !== null) {
+        resolve();
+        return;
+      }
+      proc.once('exit', resolve);
+      setTimeout(resolve, 3500);
+    });
+
     try {
       const conn = await mysql.createConnection({
         host: '127.0.0.1',
         port: this.port,
         user: this.rootUser,
-        password: this.rootPassword
+        password: this.rootPassword,
+        connectTimeout: 1500
       });
       await conn.query('SHUTDOWN');
       await conn.end();
+      await exitPromise;
     } catch {
-      if (this.process) this.process.kill('SIGTERM');
+      try {
+        if (proc.exitCode === null) proc.kill('SIGTERM');
+      } catch { }
+      await exitPromise;
     } finally {
       this.process = null;
       this.isRunning = false;

@@ -2,6 +2,7 @@ const { ipcMain } = require('electron');
 const crypto = require('crypto');
 const { query } = require('../database');
 const cluster = require('../lan-cluster');
+const { decryptSecret } = require('../utils/secrets');
 
 let activeSessionUser = null;
 
@@ -49,7 +50,7 @@ function registerAuthHandlers() {
     }
 
     const [rows] = await query(
-      'SELECT id, username, password, nombre_completo, email, rol, activo FROM usuarios WHERE username = ? LIMIT 1',
+      'SELECT id, username, password, nombre_completo, email, rol, activo FROM usuarios WHERE username = ? AND deleted_at IS NULL LIMIT 1',
       [String(username).trim()]
     );
 
@@ -90,7 +91,7 @@ function registerAuthHandlers() {
     }
 
     const [rows] = await query(
-      'SELECT id, username, nombre_completo, email, rol, activo FROM usuarios WHERE id = ? LIMIT 1',
+      'SELECT id, username, nombre_completo, email, rol, activo FROM usuarios WHERE id = ? AND deleted_at IS NULL LIMIT 1',
       [Number(userId)]
     );
 
@@ -123,7 +124,7 @@ function registerAuthHandlers() {
     const [[cfg]] = await query(
       "SELECT valor FROM configuracion WHERE clave = 'clave_maestra_recuperacion' LIMIT 1"
     );
-    const maestraReal = String(cfg?.valor || '').trim();
+    const maestraReal = decryptSecret(cfg?.valor || '').trim();
     const maestraIngresada = String(claveMaestra).trim();
 
     if (!maestraReal || maestraIngresada !== maestraReal) {
@@ -132,7 +133,7 @@ function registerAuthHandlers() {
 
     const hashed = hashPassword(nuevaPassword);
     const [result] = await query(
-      "UPDATE usuarios SET password = ?, activo = 1 WHERE username = 'admin' OR rol = 'admin' ORDER BY id ASC LIMIT 1",
+      "UPDATE usuarios SET password = ?, activo = 1 WHERE deleted_at IS NULL AND (username = 'admin' OR rol = 'admin') ORDER BY id ASC LIMIT 1",
       [hashed]
     );
 
@@ -149,7 +150,7 @@ function registerAuthHandlers() {
   ipcMain.handle('usuarios:listar', async () => {
     requireAdmin();
     const [rows] = await query(
-      'SELECT id, username, nombre_completo, email, rol, activo, created_at FROM usuarios ORDER BY id ASC'
+      'SELECT id, username, nombre_completo, email, rol, activo, created_at FROM usuarios WHERE deleted_at IS NULL ORDER BY id ASC'
     );
     return rows.map((u) => ({
       ...u,
@@ -175,7 +176,7 @@ function registerAuthHandlers() {
       throw new Error('La contraseña debe tener al menos 4 caracteres.');
     }
 
-    const [dup] = await query('SELECT id FROM usuarios WHERE username = ? LIMIT 1', [username]);
+    const [dup] = await query('SELECT id FROM usuarios WHERE username = ? AND deleted_at IS NULL LIMIT 1', [username]);
     if (dup.length > 0) {
       throw new Error(`El usuario "${username}" ya existe.`);
     }
@@ -208,14 +209,17 @@ function registerAuthHandlers() {
       throw new Error('El usuario solo puede contener letras minúsculas, números, puntos, guiones o guión bajo.');
     }
 
-    const [existingRows] = await query('SELECT id, rol, activo FROM usuarios WHERE id = ? LIMIT 1', [id]);
+    const [existingRows] = await query(
+      'SELECT id, rol, activo FROM usuarios WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      [id]
+    );
     const target = existingRows[0];
     if (!target) throw new Error('Usuario no encontrado.');
 
     // Evitar dejar el sistema sin ningún administrador activo
     if (target.rol === 'admin' && (rol !== 'admin' || !activo)) {
       const [[{ adminsActivos }]] = await query(
-        "SELECT COUNT(*) AS adminsActivos FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id != ?",
+        "SELECT COUNT(*) AS adminsActivos FROM usuarios WHERE rol = 'admin' AND activo = 1 AND deleted_at IS NULL AND id != ?",
         [id]
       );
       if (Number(adminsActivos) === 0) {
@@ -223,7 +227,10 @@ function registerAuthHandlers() {
       }
     }
 
-    const [dup] = await query('SELECT id FROM usuarios WHERE username = ? AND id != ? LIMIT 1', [username, id]);
+    const [dup] = await query(
+      'SELECT id FROM usuarios WHERE username = ? AND id != ? AND deleted_at IS NULL LIMIT 1',
+      [username, id]
+    );
     if (dup.length > 0) {
       throw new Error(`El usuario "${username}" ya está en uso.`);
     }
@@ -233,12 +240,12 @@ function registerAuthHandlers() {
         throw new Error('La nueva contraseña debe tener al menos 4 caracteres.');
       }
       await query(
-        'UPDATE usuarios SET username = ?, nombre_completo = ?, password = ?, rol = ?, activo = ? WHERE id = ?',
+        'UPDATE usuarios SET username = ?, nombre_completo = ?, password = ?, rol = ?, activo = ? WHERE id = ? AND deleted_at IS NULL',
         [username, nombreCompleto, hashPassword(password), rol, activo, id]
       );
     } else {
       await query(
-        'UPDATE usuarios SET username = ?, nombre_completo = ?, rol = ?, activo = ? WHERE id = ?',
+        'UPDATE usuarios SET username = ?, nombre_completo = ?, rol = ?, activo = ? WHERE id = ? AND deleted_at IS NULL',
         [username, nombreCompleto, rol, activo, id]
       );
     }
@@ -256,12 +263,15 @@ function registerAuthHandlers() {
       throw new Error('No podés eliminar tu propio usuario mientras tenés la sesión iniciada.');
     }
 
-    const [rows] = await query('SELECT id, rol FROM usuarios WHERE id = ? LIMIT 1', [userId]);
+    const [rows] = await query(
+      'SELECT id, rol FROM usuarios WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      [userId]
+    );
     if (rows.length === 0) throw new Error('Usuario no encontrado.');
 
     if (rows[0].rol === 'admin') {
       const [[{ adminsActivos }]] = await query(
-        "SELECT COUNT(*) AS adminsActivos FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id != ?",
+        "SELECT COUNT(*) AS adminsActivos FROM usuarios WHERE rol = 'admin' AND activo = 1 AND deleted_at IS NULL AND id != ?",
         [userId]
       );
       if (Number(adminsActivos) === 0) {
@@ -269,7 +279,11 @@ function registerAuthHandlers() {
       }
     }
 
-    await query('DELETE FROM usuarios WHERE id = ?', [userId]);
+    // Soft-delete para replicar la baja a todos los nodos del clúster LAN y liberar el username
+    await query(
+      "UPDATE usuarios SET activo = 0, deleted_at = NOW(), username = CONCAT(LEFT(username, 30), '_del_', id) WHERE id = ? AND deleted_at IS NULL",
+      [userId]
+    );
     cluster.notifyDataMutated('usuarios');
     return { success: true };
   });

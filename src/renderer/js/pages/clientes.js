@@ -8,6 +8,8 @@ window.Pages = window.Pages || {};
 window.Pages.clientes = {
   pagina: 1,
   limite: 50,
+  busqueda: '',
+  _searchTimeout: null,
 
   soloDigitos(valor, maxLen = 20) {
     return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
@@ -117,12 +119,13 @@ window.Pages.clientes = {
   },
 
   async init() {
+    this.busqueda = '';
+    this.pagina = 1;
     await this.loadData();
 
-    let searchTimeout;
     document.getElementById('search-clientes').addEventListener('input', (e) => {
-      clearTimeout(searchTimeout);
-      searchTimeout = setTimeout(() => this.loadData(e.target.value, true), 300);
+      clearTimeout(this._searchTimeout);
+      this._searchTimeout = setTimeout(() => this.loadData(e.target.value, true), 300);
     });
 
     document.getElementById('btn-nuevo-cliente').addEventListener('click', () => {
@@ -141,6 +144,10 @@ window.Pages.clientes = {
     });
   },
 
+  destroy() {
+    clearTimeout(this._searchTimeout);
+  },
+
   async loadData(busqueda = null, resetPagina = false) {
     if (busqueda !== null) this.busqueda = busqueda;
     if (resetPagina) this.pagina = 1;
@@ -155,12 +162,16 @@ window.Pages.clientes = {
       });
       const clientes = resultado.items;
       const tbody = document.getElementById('clientes-tbody');
+      const pagEl = document.getElementById('clientes-pagination');
+      if (!tbody) return;
 
-      document.getElementById('clientes-pagination').innerHTML = App.paginationHTML(resultado);
-      App.bindPagination('clientes-pagination', (accion) => {
-        this.pagina += accion === 'next' ? 1 : -1;
-        this.loadData();
-      });
+      if (pagEl) {
+        pagEl.innerHTML = App.paginationHTML(resultado);
+        App.bindPagination('clientes-pagination', (accion) => {
+          this.pagina += accion === 'next' ? 1 : -1;
+          this.loadData();
+        });
+      }
 
       if (clientes.length === 0) {
         tbody.innerHTML = '<tr><td colspan="5" class="table-empty"><p>No se encontraron clientes</p></td></tr>';
@@ -172,7 +183,7 @@ window.Pages.clientes = {
           <td class="font-bold">${App.escapeHtml(c.nombre)}</td>
           <td>${c.telefono ? App.escapeHtml(c.telefono) : '<span class="text-muted">—</span>'}</td>
           <td class="truncate" style="max-width:200px;">${c.direccion ? App.escapeHtml(c.direccion) : '<span class="text-muted">—</span>'}</td>
-          <td><span class="font-mono">${c.cuit_dni ? App.escapeHtml(c.cuit_dni) : '<span class="text-muted">—</span>'}</span></td>
+          <td>${c.cuit_dni ? `<span class="font-bold">${App.escapeHtml(c.cuit_dni)}</span>` : '<span class="text-muted">—</span>'}</td>
           <td class="text-right">
             <div class="table-actions" style="justify-content:flex-end;">
               <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${c.id}" title="Editar">

@@ -1,6 +1,7 @@
 const { ipcMain, dialog, BrowserWindow } = require('electron');
 const ExcelJS = require('exceljs');
 const { query } = require('../database');
+const { requireAdmin } = require('./auth.handlers');
 
 function buildVentasWhere({ fechaDesde, fechaHasta, terminalId, metodoPago }) {
   const conditions = ['1 = 1'];
@@ -127,8 +128,9 @@ function registerReportesHandlers() {
     return rows;
   });
 
-  // ── Reporte Analítico Completo (Listas + Gráficos) ────────────
+  // ── Reporte Analítico Completo (Solo Administrador) ────────────
   ipcMain.handle('reportes:resumen', async (_event, filtros = {}) => {
+    requireAdmin();
     const { whereSql, params } = buildVentasWhere(filtros);
     const agruparPorMes = isRangoAnual(filtros.fechaDesde, filtros.fechaHasta);
 
@@ -280,8 +282,9 @@ function registerReportesHandlers() {
     };
   });
 
-  // ── Exportación Excel Contable ────────────────────────────────
+  // ── Exportación Excel Contable (Solo Administrador) ───────────
   ipcMain.handle('reportes:exportar-excel', async (event, filtros = {}) => {
+    requireAdmin();
     const parentWindow = BrowserWindow.fromWebContents(event.sender);
     const { fechaDesde, fechaHasta } = filtros;
 
@@ -302,13 +305,15 @@ function registerReportesHandlers() {
               COALESCE(costos.costo_total, 0) AS costo_total
        FROM v_ventas v
        LEFT JOIN (
-         SELECT venta_id, SUM(costo_unitario * cantidad) AS costo_total
-         FROM ventas_detalle
-         GROUP BY venta_id
+         SELECT vd.venta_id, SUM(vd.costo_unitario * vd.cantidad) AS costo_total
+         FROM ventas_detalle vd
+         INNER JOIN ventas v ON v.id = vd.venta_id
+         WHERE ${whereSql}
+         GROUP BY vd.venta_id
        ) costos ON costos.venta_id = v.id
        WHERE ${whereSql}
        ORDER BY v.fecha DESC`,
-      params
+      [...params, ...params]
     );
 
     const [topProductos] = await query(

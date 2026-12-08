@@ -50,6 +50,10 @@ const App = {
 
   applyRolePermissions() {
     const admin = this.isAdmin();
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar) {
+      sidebar.classList.toggle('sidebar-empleado', !admin);
+    }
 
     document.querySelectorAll('.sidebar-nav-item[data-page]').forEach((item) => {
       const page = item.dataset.page;
@@ -102,12 +106,16 @@ const App = {
         const pageObj = this.currentPage ? window.Pages[this.currentPage] : null;
         if (!pageObj) return;
 
-        if (this.currentPage === 'nueva-venta' && pageObj.refreshProductosSilencioso) {
-          pageObj.refreshProductosSilencioso();
-        } else if (this.currentPage === 'dashboard' && typeof pageObj.init === 'function') {
-          pageObj.init();
+        // nueva-venta e historial gestionan su propia suscripción en tiempo real
+        if (this.currentPage === 'nueva-venta' || this.currentPage === 'historial') {
+          return;
+        }
+
+        if (this.currentPage === 'dashboard') {
+          if (typeof pageObj.loadData === 'function') pageObj.loadData();
+          else if (typeof pageObj.init === 'function') pageObj.init();
         } else if (
-          ['productos', 'clientes', 'proveedores', 'historial', 'reportes', 'compras', 'configuracion'].includes(this.currentPage) &&
+          ['productos', 'clientes', 'proveedores', 'reportes', 'compras', 'configuracion'].includes(this.currentPage) &&
           typeof pageObj.loadData === 'function'
         ) {
           pageObj.loadData();

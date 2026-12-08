@@ -24,11 +24,11 @@ function normalizarDocumentoReceptor(docTipoRaw, docNroRaw) {
   }
 
   if (digitos.length === 11) {
-    docTipo = 80;
+    docTipo = docTipo === 86 ? 86 : 80;
   } else if (digitos.length === 7 || digitos.length === 8) {
     docTipo = 96;
-  } else if (docTipo !== 80 && docTipo !== 96) {
-    throw new Error('El DNI debe tener 7 u 8 dígitos, o el CUIT 11 dígitos.');
+  } else {
+    throw new Error('El DNI debe tener 7 u 8 dígitos, o el CUIT/CUIL 11 dígitos.');
   }
 
   return { docTipo, docNro: digitos };
@@ -118,12 +118,16 @@ function registerVentasHandlers() {
     );
 
     const condIvaNum = Number(cliente_condicion_iva);
-    const condicionIvaFinal =
+    let condicionIvaFinal =
       Number.isFinite(condIvaNum) && condIvaNum > 0
         ? condIvaNum
-        : docTipoNum === 80
+        : docTipoNum === 80 || docTipoNum === 86
           ? 6
           : 5;
+
+    if (docTipoNum === 99 || docNroLimpio === '0') {
+      condicionIvaFinal = 5;
+    }
 
     const metodoPagoFinal =
       metodo_pago === 'Transferencia' ? 'Transferencia' : 'Efectivo';
@@ -291,10 +295,16 @@ function registerVentasHandlers() {
       [id]
     );
 
-    const [[negRow]] = await query(
-      "SELECT valor FROM configuracion WHERE clave = 'nombre_negocio' LIMIT 1"
+    const [cfgRows] = await query(
+      "SELECT clave, valor FROM configuracion WHERE clave IN ('nombre_negocio', 'negocio_cuit', 'arca_condicion_iva')"
     );
-    const nombreNegocio = negRow?.valor || 'El Mercadito';
+    const cfgMap = Object.fromEntries(cfgRows.map((r) => [r.clave, r.valor]));
+    const nombreNegocio = cfgMap.nombre_negocio || 'El Mercadito';
+    const negocioCuit = String(cfgMap.negocio_cuit || '').replace(/\D/g, '');
+    const negocioCondicionIva =
+      cfgMap.arca_condicion_iva === 'responsable_inscripto'
+        ? 'IVA Responsable Inscripto'
+        : 'Responsable Monotributo';
 
     const subtotal = redondearMoneda(venta.subtotal ?? venta.total);
     const interesPct = normalizarPorcentaje(venta.interes_pct);
@@ -328,6 +338,8 @@ function registerVentasHandlers() {
       venta,
       items,
       nombreNegocio,
+      negocioCuit,
+      negocioCondicionIva,
       fechaStr,
       facturaArca,
       totales: {

@@ -8,6 +8,8 @@ window.Pages = window.Pages || {};
 window.Pages.proveedores = {
   pagina: 1,
   limite: 50,
+  busqueda: '',
+  _searchTimeout: null,
 
   soloDigitos(valor, maxLen = 20) {
     return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
@@ -36,6 +38,8 @@ window.Pages.proveedores = {
   },
 
   render() {
+    const isAdmin = App.isAdmin();
+
     return `
       <div class="page-container">
         <div class="page-header">
@@ -52,9 +56,11 @@ window.Pages.proveedores = {
             </div>
           </div>
           <div class="page-header-actions">
-            <button class="btn btn-primary" id="btn-nuevo-proveedor">
-              ${App.icons.plus} Nuevo Proveedor
-            </button>
+            ${isAdmin ? `
+              <button class="btn btn-primary" id="btn-nuevo-proveedor">
+                ${App.icons.plus} Nuevo Proveedor
+              </button>
+            ` : ''}
           </div>
         </div>
 
@@ -73,11 +79,11 @@ window.Pages.proveedores = {
                 <th>Contacto</th>
                 <th>Teléfono</th>
                 <th>CUIT</th>
-                <th class="text-right">Acciones</th>
+                ${isAdmin ? '<th class="text-right">Acciones</th>' : ''}
               </tr>
             </thead>
             <tbody id="proveedores-tbody">
-              <tr><td colspan="5" class="table-empty"><p>Cargando...</p></td></tr>
+              <tr><td colspan="${isAdmin ? 5 : 4}" class="table-empty"><p>Cargando...</p></td></tr>
             </tbody>
           </table>
           <div id="proveedores-pagination"></div>
@@ -87,33 +93,45 @@ window.Pages.proveedores = {
   },
 
   async init() {
+    const isAdmin = App.isAdmin();
+    this.busqueda = '';
+    this.pagina = 1;
+
     await this.loadData();
 
-    let searchTimeout;
     document.getElementById('search-proveedores').addEventListener('input', (e) => {
-      clearTimeout(searchTimeout);
-      searchTimeout = setTimeout(() => this.loadData(e.target.value, true), 300);
+      clearTimeout(this._searchTimeout);
+      this._searchTimeout = setTimeout(() => this.loadData(e.target.value, true), 300);
     });
 
-    document.getElementById('btn-nuevo-proveedor').addEventListener('click', () => {
-      this.openForm();
-    });
+    if (isAdmin) {
+      document.getElementById('btn-nuevo-proveedor')?.addEventListener('click', () => {
+        this.openForm();
+      });
 
-    document.getElementById('proveedores-tbody').addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-action]');
-      if (!btn) return;
-      const id = Number(btn.dataset.id);
-      if (btn.dataset.action === 'edit') {
-        this.openForm(id);
-      } else if (btn.dataset.action === 'delete') {
-        this.deleteProveedor(id, btn.dataset.nombre || '');
-      }
-    });
+      document.getElementById('proveedores-tbody').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const id = Number(btn.dataset.id);
+        if (btn.dataset.action === 'edit') {
+          this.openForm(id);
+        } else if (btn.dataset.action === 'delete') {
+          this.deleteProveedor(id, btn.dataset.nombre || '');
+        }
+      });
+    }
+  },
+
+  destroy() {
+    clearTimeout(this._searchTimeout);
   },
 
   async loadData(busqueda = null, resetPagina = false) {
     if (busqueda !== null) this.busqueda = busqueda;
     if (resetPagina) this.pagina = 1;
+
+    const isAdmin = App.isAdmin();
+    const colCount = isAdmin ? 5 : 4;
 
     try {
       const resultado = await window.api.proveedores.listar({
@@ -123,15 +141,19 @@ window.Pages.proveedores = {
       });
       const proveedores = resultado.items;
       const tbody = document.getElementById('proveedores-tbody');
+      const pagEl = document.getElementById('proveedores-pagination');
+      if (!tbody) return;
 
-      document.getElementById('proveedores-pagination').innerHTML = App.paginationHTML(resultado);
-      App.bindPagination('proveedores-pagination', (accion) => {
-        this.pagina += accion === 'next' ? 1 : -1;
-        this.loadData();
-      });
+      if (pagEl) {
+        pagEl.innerHTML = App.paginationHTML(resultado);
+        App.bindPagination('proveedores-pagination', (accion) => {
+          this.pagina += accion === 'next' ? 1 : -1;
+          this.loadData();
+        });
+      }
 
       if (proveedores.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" class="table-empty"><p>No se encontraron proveedores</p></td></tr>';
+        tbody.innerHTML = `<tr><td colspan="${colCount}" class="table-empty"><p>No se encontraron proveedores</p></td></tr>`;
         return;
       }
 
@@ -141,16 +163,18 @@ window.Pages.proveedores = {
           <td>${p.contacto ? App.escapeHtml(p.contacto) : '<span class="text-muted">—</span>'}</td>
           <td>${p.telefono ? App.escapeHtml(p.telefono) : '<span class="text-muted">—</span>'}</td>
           <td><span class="font-mono">${p.cuit ? App.escapeHtml(p.cuit) : '<span class="text-muted">—</span>'}</span></td>
-          <td class="text-right">
-            <div class="table-actions" style="justify-content:flex-end;">
-              <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
-                ${App.icons.edit}
-              </button>
-              <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.razon_social)}" title="Eliminar">
-                ${App.icons.trash}
-              </button>
-            </div>
-          </td>
+          ${isAdmin ? `
+            <td class="text-right">
+              <div class="table-actions" style="justify-content:flex-end;">
+                <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
+                  ${App.icons.edit}
+                </button>
+                <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.razon_social)}" title="Eliminar">
+                  ${App.icons.trash}
+                </button>
+              </div>
+            </td>
+          ` : ''}
         </tr>
       `).join('');
     } catch (error) {
@@ -159,6 +183,11 @@ window.Pages.proveedores = {
   },
 
   async openForm(id = null) {
+    if (!App.isAdmin()) {
+      Toast.warning('Solo los administradores pueden crear o editar proveedores.');
+      return;
+    }
+
     let data = { razon_social: '', contacto: '', telefono: '', cuit: '', observaciones: '' };
 
     if (id) {
@@ -252,6 +281,7 @@ window.Pages.proveedores = {
   },
 
   deleteProveedor(id, nombre) {
+    if (!App.isAdmin()) return;
     Modal.confirm(
       'Eliminar Proveedor',
       `¿Estás seguro de eliminar a <strong>${App.escapeHtml(nombre)}</strong>?`,

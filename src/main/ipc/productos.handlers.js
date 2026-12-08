@@ -1,17 +1,18 @@
 const { ipcMain } = require('electron');
 const { query, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
+const { requireAdmin } = require('./auth.handlers');
 
 function normalizarAlicuotaIva(valor) {
   if (valor === null || valor === undefined || valor === '') return 21;
   const num = Number(valor);
-  return Number.isFinite(num) ? num : 21;
+  return Number.isFinite(num) && num >= 0 ? num : 21;
 }
 
-function normalizarNumero(valor, defecto = 0) {
+function normalizarNumeroNoNegativo(valor, defecto = 0) {
   if (valor === null || valor === undefined || valor === '') return defecto;
   const num = Number(valor);
-  return Number.isFinite(num) ? num : defecto;
+  return Number.isFinite(num) ? Math.max(0, num) : defecto;
 }
 
 function registerProductosHandlers() {
@@ -57,12 +58,29 @@ function registerProductosHandlers() {
   });
 
   ipcMain.handle('productos:buscar-codigo', async (_event, codigo) => {
-    if (!codigo || codigo.trim() === '') throw new Error('El código de barras es requerido.');
-    const [rows] = await query('SELECT * FROM v_productos WHERE codigo_barras = ?', [codigo.trim()]);
-    return rows.length === 0 ? null : rows[0];
+    const limpio = String(codigo || '').trim();
+    if (!limpio) throw new Error('El código de barras es requerido.');
+
+    const [rows] = await query('SELECT * FROM v_productos WHERE codigo_barras = ? LIMIT 1', [limpio]);
+    if (rows.length > 0) return rows[0];
+
+    if (/^\d{12,13}$/.test(limpio)) {
+      const alt = limpio.length === 13 && limpio.startsWith('0')
+        ? limpio.slice(1)
+        : limpio.length === 12
+          ? `0${limpio}`
+          : null;
+      if (alt) {
+        const [altRows] = await query('SELECT * FROM v_productos WHERE codigo_barras = ? LIMIT 1', [alt]);
+        if (altRows.length > 0) return altRows[0];
+      }
+    }
+
+    return null;
   });
 
   ipcMain.handle('productos:crear', async (_event, data) => {
+    requireAdmin();
     const { codigo_barras, nombre, costo, precio_venta, alicuota_iva, stock, stock_minimo, proveedor_id } = data;
     if (!nombre || nombre.trim() === '') throw new Error('El nombre del producto es requerido.');
 
@@ -82,11 +100,11 @@ function registerProductosHandlers() {
       [
         codigo_barras?.trim() || null,
         nombre.trim(),
-        normalizarNumero(costo, 0),
-        normalizarNumero(precio_venta, 0),
+        normalizarNumeroNoNegativo(costo, 0),
+        normalizarNumeroNoNegativo(precio_venta, 0),
         normalizarAlicuotaIva(alicuota_iva),
-        normalizarNumero(stock, 0),
-        normalizarNumero(stock_minimo, 5),
+        normalizarNumeroNoNegativo(stock, 0),
+        normalizarNumeroNoNegativo(stock_minimo, 5),
         proveedor_id || null,
       ]
     );
@@ -96,6 +114,7 @@ function registerProductosHandlers() {
   });
 
   ipcMain.handle('productos:actualizar', async (_event, data) => {
+    requireAdmin();
     const { id, codigo_barras, nombre, costo, precio_venta, alicuota_iva, stock, stock_minimo, proveedor_id } = data;
     if (!id) throw new Error('El ID del producto es requerido.');
     if (!nombre || nombre.trim() === '') throw new Error('El nombre es requerido.');
@@ -118,11 +137,11 @@ function registerProductosHandlers() {
       [
         codigo_barras?.trim() || null,
         nombre.trim(),
-        normalizarNumero(costo, 0),
-        normalizarNumero(precio_venta, 0),
+        normalizarNumeroNoNegativo(costo, 0),
+        normalizarNumeroNoNegativo(precio_venta, 0),
         normalizarAlicuotaIva(alicuota_iva),
-        normalizarNumero(stock, 0),
-        normalizarNumero(stock_minimo, 5),
+        normalizarNumeroNoNegativo(stock, 0),
+        normalizarNumeroNoNegativo(stock_minimo, 5),
         proveedor_id || null,
         id,
       ]
@@ -135,6 +154,7 @@ function registerProductosHandlers() {
   });
 
   ipcMain.handle('productos:eliminar', async (_event, id) => {
+    requireAdmin();
     if (!id) throw new Error('El ID del producto es requerido.');
 
     const [result] = await query(

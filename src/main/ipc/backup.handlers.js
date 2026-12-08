@@ -2,6 +2,7 @@ const { ipcMain } = require('electron');
 const { execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { query } = require('../database');
 const { paths } = require('../paths');
 const cluster = require('../lan-cluster');
@@ -10,11 +11,67 @@ function resolveMysqldumpPath() {
   if (process.env.MYSQLDUMP_PATH && fs.existsSync(process.env.MYSQLDUMP_PATH)) {
     return process.env.MYSQLDUMP_PATH;
   }
-  const embeddedDump = path.join(paths.mysqlBinDir, 'mysqldump.exe');
+  const binName = process.platform === 'win32' ? 'mysqldump.exe' : 'mysqldump';
+  const embeddedDump = path.join(paths.mysqlBinDir, binName);
   if (fs.existsSync(embeddedDump)) {
     return embeddedDump;
   }
   return 'mysqldump';
+}
+
+function createTempDefaultsFile(connCfg) {
+  const escapedPass = String(connCfg.password || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"');
+
+  const content = [
+    '[client]',
+    `host=${connCfg.host}`,
+    `port=${connCfg.port}`,
+    `user=${connCfg.user}`,
+    `password="${escapedPass}"`,
+    ''
+  ].join('\n');
+
+  const tmpPath = path.join(
+    os.tmpdir(),
+    `mercadito_dump_${process.pid}_${Date.now()}.cnf`
+  );
+  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  return tmpPath;
+}
+
+function ejecutarDump(mysqldumpPath, tmpDefaultsFile, rutaCompleta, dbName, incluirRutinas = true) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      `--defaults-extra-file=${tmpDefaultsFile}`,
+      '--default-character-set=utf8mb4',
+      `--result-file=${rutaCompleta}`,
+      '--single-transaction',
+      '--no-tablespaces',
+      '--column-statistics=0',
+      ...(incluirRutinas ? ['--routines'] : []),
+      '--triggers',
+      '--set-charset',
+      dbName,
+    ];
+
+    execFile(
+      mysqldumpPath,
+      args,
+      { timeout: 60000, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error) {
+          if (fs.existsSync(rutaCompleta)) {
+            try { fs.unlinkSync(rutaCompleta); } catch { }
+          }
+          reject(new Error(`mysqldump falló: ${stderr || error.message}`));
+          return;
+        }
+        resolve({ stdout, stderr });
+      }
+    );
+  });
 }
 
 function registerBackupHandlers() {
@@ -43,38 +100,25 @@ function registerBackupHandlers() {
 
     const connCfg = cluster.getConnectionConfig();
     const mysqldumpPath = resolveMysqldumpPath();
+    const tmpDefaultsFile = createTempDefaultsFile(connCfg);
 
-    await new Promise((resolve, reject) => {
-      const args = [
-        `--host=${connCfg.host}`,
-        `--port=${connCfg.port}`,
-        `--user=${connCfg.user}`,
-        '--default-character-set=utf8mb4',
-        `--result-file=${rutaCompleta}`,
-        '--single-transaction',
-        '--no-tablespaces',
-        '--routines',
-        '--triggers',
-        '--set-charset',
-        connCfg.database,
-      ];
-
-      const env = { ...process.env, MYSQL_PWD: connCfg.password || '' };
-
-      execFile(
-        mysqldumpPath,
-        args,
-        { env, timeout: 60000, windowsHide: true },
-        (error, stdout, stderr) => {
-          if (error) {
-            if (fs.existsSync(rutaCompleta)) fs.unlinkSync(rutaCompleta);
-            reject(new Error(`mysqldump falló: ${stderr || error.message}`));
-            return;
-          }
-          resolve({ stdout, stderr });
+    try {
+      try {
+        await ejecutarDump(mysqldumpPath, tmpDefaultsFile, rutaCompleta, connCfg.database, true);
+      } catch (err) {
+        if (/SHOW_ROUTINE|Access denied|routines/i.test(err.message)) {
+          await ejecutarDump(mysqldumpPath, tmpDefaultsFile, rutaCompleta, connCfg.database, false);
+        } else {
+          throw err;
         }
-      );
-    });
+      }
+    } finally {
+      try {
+        if (fs.existsSync(tmpDefaultsFile)) {
+          fs.unlinkSync(tmpDefaultsFile);
+        }
+      } catch { }
+    }
 
     if (!fs.existsSync(rutaCompleta)) {
       throw new Error('El archivo de backup no se generó correctamente.');

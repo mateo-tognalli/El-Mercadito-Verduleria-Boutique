@@ -14,6 +14,30 @@ window.Pages.compras = {
   pagina: 1,
   limite: 25,
 
+  redondearMoneda(valor) {
+    const num = Number(valor) || 0;
+    return Math.round((num + Number.EPSILON) * 100) / 100;
+  },
+
+  buscarProductoPorCodigo(rawCode) {
+    const code = String(rawCode || '').trim().toLowerCase();
+    if (!code) return null;
+
+    let prod = this.productosList.find(
+      (p) => (p.codigo_barras || '').trim().toLowerCase() === code
+    );
+    if (prod) return prod;
+
+    if (/^\d{12,13}$/.test(code)) {
+      const sinCeroInicial = code.replace(/^0+/, '');
+      prod = this.productosList.find((p) => {
+        const dbCode = (p.codigo_barras || '').trim();
+        return /^\d{12,13}$/.test(dbCode) && dbCode.replace(/^0+/, '') === sinCeroInicial;
+      });
+    }
+    return prod || null;
+  },
+
   render() {
     return `
       <div class="page-container">
@@ -61,7 +85,7 @@ window.Pages.compras = {
                   </select>
                 </div>
                 <div class="form-group" style="margin-bottom:0;">
-                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.001" step="1" inputmode="decimal">
+                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.001" step="any" inputmode="decimal">
                 </div>
                 <div class="form-group" style="margin-bottom:0; display:flex; gap:8px;">
                   <input type="number" id="compra-costo" class="form-input" placeholder="Costo unit." min="0" step="0.01" inputmode="decimal">
@@ -152,10 +176,7 @@ window.Pages.compras = {
     // Escaneo directo con lector de código de barras en Compras
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.start((code) => {
-        const normalized = code.trim().toLowerCase();
-        const prod = this.productosList.find(
-          (p) => (p.codigo_barras || '').trim().toLowerCase() === normalized
-        );
+        const prod = this.buscarProductoPorCodigo(code);
         if (prod) {
           const prodSelect = document.getElementById('compra-producto');
           const costoInput = document.getElementById('compra-costo');
@@ -179,9 +200,13 @@ window.Pages.compras = {
       document.getElementById('compra-cantidad')?.focus();
     });
 
-    // Atajo Enter en cantidad o costo
+    // Atajo Enter y bloqueo de signos negativos en cantidad o costo
     ['compra-cantidad', 'compra-costo'].forEach((inputId) => {
       document.getElementById(inputId)?.addEventListener('keydown', (e) => {
+        if (e.key === '-' || e.key === 'e' || e.key === 'E') {
+          e.preventDefault();
+          return;
+        }
         if (e.key === 'Enter') {
           e.preventDefault();
           this.addItem();
@@ -347,17 +372,20 @@ window.Pages.compras = {
       const fecha = compra.fecha || compra.created_at;
 
       const rowsHtml = items.length > 0
-        ? items.map((it) => `
-            <tr>
-              <td>
-                <div class="font-bold">${App.escapeHtml(it.producto_nombre || `Producto #${it.producto_id}`)}</div>
-                ${it.codigo_barras ? `<div class="text-muted" style="font-size:11px;">Cód: ${App.escapeHtml(it.codigo_barras)}</div>` : ''}
-              </td>
-              <td class="text-right">${App.formatQty(it.cantidad)}</td>
-              <td class="text-right">${App.formatCurrency(it.costo_unitario)}</td>
-              <td class="text-right font-bold">${App.formatCurrency(it.subtotal)}</td>
-            </tr>
-          `).join('')
+        ? items.map((it) => {
+          const subtotalItem = this.redondearMoneda(Number(it.cantidad || 0) * Number(it.costo_unitario || 0));
+          return `
+              <tr>
+                <td>
+                  <div class="font-bold">${App.escapeHtml(it.producto_nombre || `Producto #${it.producto_id}`)}</div>
+                  ${it.codigo_barras ? `<div class="text-muted" style="font-size:11px;">Cód: ${App.escapeHtml(it.codigo_barras)}</div>` : ''}
+                </td>
+                <td class="text-right">${App.formatQty(it.cantidad)}</td>
+                <td class="text-right">${App.formatCurrency(it.costo_unitario)}</td>
+                <td class="text-right font-bold">${App.formatCurrency(subtotalItem)}</td>
+              </tr>
+            `;
+        }).join('')
         : '<tr><td colspan="4" class="table-empty"><p>Sin ítems detallados</p></td></tr>';
 
       Modal.open({
@@ -401,7 +429,7 @@ window.Pages.compras = {
 
     const productoId = parseInt(prodSelect.value, 10);
     const cantidad = Math.round((parseFloat(String(cantInput.value).replace(',', '.')) || 0) * 1000) / 1000;
-    const costoUnitario = parseFloat(String(costoInput.value).replace(',', '.'));
+    const costoUnitario = this.redondearMoneda(parseFloat(String(costoInput.value).replace(',', '.')));
 
     if (!productoId) { Toast.warning('Seleccioná un producto.'); return; }
     if (!cantidad || cantidad <= 0) { Toast.warning('La cantidad debe ser mayor a 0.'); return; }
@@ -450,8 +478,8 @@ window.Pages.compras = {
 
     let total = 0;
     tbody.innerHTML = this.items.map((item, i) => {
-      const subtotal = item.cantidad * item.costo_unitario;
-      total += subtotal;
+      const subtotal = this.redondearMoneda(item.cantidad * item.costo_unitario);
+      total = this.redondearMoneda(total + subtotal);
       return `
         <tr>
           <td class="font-bold">${App.escapeHtml(item.nombre)}</td>

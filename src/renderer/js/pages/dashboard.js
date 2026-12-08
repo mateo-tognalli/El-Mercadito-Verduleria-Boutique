@@ -9,6 +9,7 @@ window.Pages.dashboard = {
   stockCriticoItems: [],
   stockCriticoPagina: 1,
   stockCriticoLimite: 5,
+  _requestSeq: 0,
 
   render() {
     return `
@@ -210,40 +211,59 @@ window.Pages.dashboard = {
   async init() {
     this.stockCriticoPagina = 1;
 
+    if (App.isAdmin()) {
+      window.api.config.obtener('clave_maestra_recuperacion')
+        .then((claveMaestra) => {
+          if (!String(claveMaestra || '').trim()) {
+            this.renderSecurityAlert();
+          }
+        })
+        .catch(() => { });
+    }
+
+    await this.loadData();
+  },
+
+  destroy() {
+    this._requestSeq += 1;
+  },
+
+  async loadData() {
+    const reqId = ++this._requestSeq;
+
     try {
-      const [ingresosDia, ingresosMes, topProductos, stockCritico, claveMaestra] = await Promise.all([
+      const [ingresosDia, ingresosMes, topProductos, stockCritico] = await Promise.all([
         window.api.reportes.ingresosDia(),
         window.api.reportes.ingresosMes(),
         window.api.reportes.topProductos(),
         window.api.reportes.stockCritico(),
-        window.api.config.obtener('clave_maestra_recuperacion').catch(() => ''),
       ]);
 
-      const esAdmin = !App.user?.rol || /admin/i.test(App.user.rol);
-      if (esAdmin && !String(claveMaestra || '').trim()) {
-        this.renderSecurityAlert();
-      }
+      if (reqId !== this._requestSeq) return;
 
-      document.getElementById('metric-efectivo-dia').textContent =
-        App.formatCurrency(ingresosDia.Efectivo.total);
-      document.getElementById('metric-efectivo-dia-qty').textContent =
-        `${ingresosDia.Efectivo.cantidad_ventas} venta(s)`;
+      const efectivoEl = document.getElementById('metric-efectivo-dia');
+      const efectivoQtyEl = document.getElementById('metric-efectivo-dia-qty');
+      const transfEl = document.getElementById('metric-transferencia-dia');
+      const transfQtyEl = document.getElementById('metric-transferencia-dia-qty');
+      const totalDiaEl = document.getElementById('metric-total-dia');
+      const totalMesEl = document.getElementById('metric-total-mes');
+      const totalMesQtyEl = document.getElementById('metric-total-mes-qty');
+      const tbody = document.getElementById('top-productos-body');
 
-      document.getElementById('metric-transferencia-dia').textContent =
-        App.formatCurrency(ingresosDia.Transferencia.total);
-      document.getElementById('metric-transferencia-dia-qty').textContent =
-        `${ingresosDia.Transferencia.cantidad_ventas} venta(s)`;
+      if (!efectivoEl || !tbody) return;
 
-      document.getElementById('metric-total-dia').textContent =
-        App.formatCurrency(ingresosDia.total_general);
+      efectivoEl.textContent = App.formatCurrency(ingresosDia.Efectivo.total);
+      if (efectivoQtyEl) efectivoQtyEl.textContent = `${ingresosDia.Efectivo.cantidad_ventas} venta(s)`;
+
+      if (transfEl) transfEl.textContent = App.formatCurrency(ingresosDia.Transferencia.total);
+      if (transfQtyEl) transfQtyEl.textContent = `${ingresosDia.Transferencia.cantidad_ventas} venta(s)`;
+
+      if (totalDiaEl) totalDiaEl.textContent = App.formatCurrency(ingresosDia.total_general);
 
       const totalMesQty = ingresosMes.Efectivo.cantidad_ventas + ingresosMes.Transferencia.cantidad_ventas;
-      document.getElementById('metric-total-mes').textContent =
-        App.formatCurrency(ingresosMes.total_general);
-      document.getElementById('metric-total-mes-qty').textContent =
-        `${totalMesQty} venta(s) en el mes`;
+      if (totalMesEl) totalMesEl.textContent = App.formatCurrency(ingresosMes.total_general);
+      if (totalMesQtyEl) totalMesQtyEl.textContent = `${totalMesQty} venta(s) en el mes`;
 
-      const tbody = document.getElementById('top-productos-body');
       if (topProductos.length === 0) {
         tbody.innerHTML = '<tr><td colspan="4" class="table-empty"><p>Sin ventas este mes</p></td></tr>';
       } else {
@@ -263,7 +283,9 @@ window.Pages.dashboard = {
       this.stockCriticoItems = Array.isArray(stockCritico) ? stockCritico : [];
       this.renderStockCritico();
     } catch (error) {
-      Toast.error('Error al cargar el dashboard: ' + error.message);
+      if (reqId === this._requestSeq) {
+        Toast.error('Error al cargar el dashboard: ' + error.message);
+      }
     }
   },
 };
