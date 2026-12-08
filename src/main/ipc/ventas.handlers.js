@@ -3,6 +3,37 @@ const crypto = require('crypto');
 const { query, withTransaction, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
 
+function redondearMoneda(valor) {
+  const num = Number(valor) || 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+function normalizarPorcentaje(valor) {
+  const num = Number(valor);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  if (num > 100) return 100;
+  return redondearMoneda(num);
+}
+
+function normalizarDocumentoReceptor(docTipoRaw, docNroRaw) {
+  const digitos = String(docNroRaw || '').replace(/\D/g, '');
+  let docTipo = Number(docTipoRaw) || 99;
+
+  if (!digitos || digitos === '0') {
+    return { docTipo: 99, docNro: '0' };
+  }
+
+  if (digitos.length === 11) {
+    docTipo = 80;
+  } else if (digitos.length === 7 || digitos.length === 8) {
+    docTipo = 96;
+  } else if (docTipo !== 80 && docTipo !== 96) {
+    throw new Error('El DNI debe tener 7 u 8 dígitos, o el CUIT 11 dígitos.');
+  }
+
+  return { docTipo, docNro: digitos };
+}
+
 function registerVentasHandlers() {
   ipcMain.handle('ventas:listar', async (_event, filtros = {}) => {
     const params = [];
@@ -81,7 +112,11 @@ function registerVentasHandlers() {
 
     const opUuid = uuid_operacion || crypto.randomUUID();
     const terminalId = cluster.nodeIdentity.terminalName;
-    const docTipoNum = Number(cliente_doc_tipo) || 99;
+    const { docTipo: docTipoNum, docNro: docNroLimpio } = normalizarDocumentoReceptor(
+      cliente_doc_tipo,
+      cliente_doc_nro
+    );
+
     const condIvaNum = Number(cliente_condicion_iva);
     const condicionIvaFinal =
       Number.isFinite(condIvaNum) && condIvaNum > 0
@@ -89,6 +124,9 @@ function registerVentasHandlers() {
         : docTipoNum === 80
           ? 6
           : 5;
+
+    const metodoPagoFinal =
+      metodo_pago === 'Transferencia' ? 'Transferencia' : 'Efectivo';
 
     // Ordenar items por producto_id para evitar deadlocks en bloqueos FOR UPDATE concurrentes
     const sortedItems = [...items].sort((a, b) => Number(a.producto_id) - Number(b.producto_id));
@@ -104,8 +142,8 @@ function registerVentasHandlers() {
         if (existing.length > 0) {
           return {
             id: existing[0].id,
-            subtotal: Number(existing[0].subtotal),
-            total: Number(existing[0].total),
+            subtotal: redondearMoneda(existing[0].subtotal),
+            total: redondearMoneda(existing[0].total),
             terminalId,
             duplicadoEvitado: true,
           };
@@ -136,9 +174,13 @@ function registerVentasHandlers() {
             );
           }
 
-          const precioUnit = Number(item.precio_unitario ?? prod.precio_venta);
-          const subItem = Number((precioUnit * cantidad).toFixed(2));
-          subtotalCalculado += subItem;
+          const precioUnit = redondearMoneda(item.precio_unitario ?? prod.precio_venta);
+          if (precioUnit < 0) {
+            throw new Error(`Precio inválido para "${prod.nombre}".`);
+          }
+
+          const subItem = redondearMoneda(precioUnit * cantidad);
+          subtotalCalculado = redondearMoneda(subtotalCalculado + subItem);
 
           const alicProd = Number(prod.alicuota_iva);
           const alicuotaIvaFinal = Number.isFinite(alicProd) ? alicProd : 21;
@@ -146,19 +188,19 @@ function registerVentasHandlers() {
           detallesValidados.push({
             producto_id: prod.id,
             cantidad,
-            costo_unitario: Number(prod.costo) || 0,
+            costo_unitario: redondearMoneda(prod.costo),
             precio_unitario: precioUnit,
             alicuota_iva: alicuotaIvaFinal,
             subtotal: subItem,
           });
         }
 
-        const intPct = Number(interes_pct) || 0;
-        const descPct = Number(descuento_pct) || 0;
-        const interesAmount = subtotalCalculado * (intPct / 100);
-        const totalConInteres = subtotalCalculado + interesAmount;
-        const descuentoAmount = totalConInteres * (descPct / 100);
-        const totalFinal = Number((totalConInteres - descuentoAmount).toFixed(2));
+        const intPct = normalizarPorcentaje(interes_pct);
+        const descPct = normalizarPorcentaje(descuento_pct);
+        const interesAmount = redondearMoneda(subtotalCalculado * (intPct / 100));
+        const totalConInteres = redondearMoneda(subtotalCalculado + interesAmount);
+        const descuentoAmount = redondearMoneda(totalConInteres * (descPct / 100));
+        const totalFinal = redondearMoneda(Math.max(0, totalConInteres - descuentoAmount));
 
         const [ventaRes] = await conn.query(
           `INSERT INTO ventas
@@ -170,10 +212,10 @@ function registerVentasHandlers() {
             terminalId,
             cliente_id || null,
             docTipoNum,
-            String(cliente_doc_nro || '0').trim(),
+            docNroLimpio,
             condicionIvaFinal,
-            metodo_pago,
-            Number(subtotalCalculado.toFixed(2)),
+            metodoPagoFinal,
+            subtotalCalculado,
             intPct,
             descPct,
             totalFinal,
@@ -206,7 +248,7 @@ function registerVentasHandlers() {
 
         return {
           id: ventaId,
-          subtotal: Number(subtotalCalculado.toFixed(2)),
+          subtotal: subtotalCalculado,
           total: totalFinal,
           terminalId,
         };
@@ -220,8 +262,8 @@ function registerVentasHandlers() {
         if (existing.length > 0) {
           return {
             id: existing[0].id,
-            subtotal: Number(existing[0].subtotal),
-            total: Number(existing[0].total),
+            subtotal: redondearMoneda(existing[0].subtotal),
+            total: redondearMoneda(existing[0].total),
             terminalId: existing[0].terminal_id,
             duplicadoEvitado: true,
           };
@@ -254,13 +296,13 @@ function registerVentasHandlers() {
     );
     const nombreNegocio = negRow?.valor || 'El Mercadito';
 
-    const subtotal = Number(venta.subtotal) || Number(venta.total);
-    const interesPct = Number(venta.interes_pct) || 0;
-    const descuentoPct = Number(venta.descuento_pct) || 0;
-    const interesAmount = subtotal * (interesPct / 100);
-    const totalConInteres = subtotal + interesAmount;
-    const descuentoAmount = totalConInteres * (descuentoPct / 100);
-    const totalFinal = Number(venta.total);
+    const subtotal = redondearMoneda(venta.subtotal ?? venta.total);
+    const interesPct = normalizarPorcentaje(venta.interes_pct);
+    const descuentoPct = normalizarPorcentaje(venta.descuento_pct);
+    const interesAmount = redondearMoneda(subtotal * (interesPct / 100));
+    const totalConInteres = redondearMoneda(subtotal + interesAmount);
+    const descuentoAmount = redondearMoneda(totalConInteres * (descuentoPct / 100));
+    const totalFinal = redondearMoneda(venta.total);
 
     const fechaObj = new Date(venta.fecha);
     const fechaStr = fechaObj.toLocaleString('es-AR', {

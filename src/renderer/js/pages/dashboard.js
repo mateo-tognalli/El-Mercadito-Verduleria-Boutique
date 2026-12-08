@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/dashboard.js
-// Dashboard con métricas, alertas de seguridad, top productos y stock crítico paginado (5 por página)
+// Dashboard con tarjetas de altura fija y Stock Crítico paginado de a 5
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -55,14 +55,14 @@ window.Pages.dashboard = {
           </div>
         </div>
 
-        <!-- Grid inferior -->
-        <div class="dashboard-grid">
+        <!-- Grid inferior con altura fija en ambas tarjetas -->
+        <div class="dashboard-grid" style="align-items:stretch;">
           <!-- Top 5 productos -->
-          <div class="card">
-            <div class="card-header">
+          <div class="card" style="height:415px; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="card-header" style="flex-shrink:0;">
               <span class="card-title">🏆 Top 5 Productos del Mes</span>
             </div>
-            <div class="card-body" style="padding: 0;">
+            <div class="card-body" style="padding:0; flex:1; overflow:hidden;">
               <table>
                 <thead>
                   <tr>
@@ -79,13 +79,13 @@ window.Pages.dashboard = {
             </div>
           </div>
 
-          <!-- Stock crítico paginado de a 5 -->
-          <div class="card" style="display:flex; flex-direction:column;">
-            <div class="card-header">
+          <!-- Stock crítico paginado de a 5 con altura fija -->
+          <div class="card" style="height:415px; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="card-header" style="flex-shrink:0;">
               <span class="card-title">⚠️ Stock Crítico</span>
               <span class="badge badge-danger" id="stock-critico-count">0</span>
             </div>
-            <div class="card-body" style="padding: 0; flex:1; display:flex; flex-direction:column; justify-content:space-between;" id="stock-critico-list">
+            <div class="card-body" style="padding:0; flex:1; display:flex; flex-direction:column; justify-content:space-between; overflow:hidden;" id="stock-critico-list">
               <div class="table-empty"><p>Cargando...</p></div>
             </div>
           </div>
@@ -134,7 +134,7 @@ window.Pages.dashboard = {
 
     if (total === 0) {
       stockList.innerHTML = `
-        <div class="table-empty" style="padding: 32px;">
+        <div class="table-empty" style="padding:32px; margin:auto;">
           <p class="text-success">✓ Todos los productos tienen stock suficiente</p>
         </div>`;
       return;
@@ -152,7 +152,7 @@ window.Pages.dashboard = {
     const itemsHTML = paginaItems.map(p => {
       const isCritical = parseFloat(p.stock) <= 0;
       return `
-        <div class="alert-item">
+        <div class="alert-item" style="border-bottom:1px solid #cbd5e1; padding:9px 16px;">
           <div class="alert-icon ${isCritical ? 'danger' : 'warning'}">
             ${isCritical ? '🔴' : '🟡'}
           </div>
@@ -169,7 +169,7 @@ window.Pages.dashboard = {
 
     const paginationHTML = totalPaginas > 1
       ? `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px; border-top:1px solid var(--border); background:var(--bg); border-radius:0 0 12px 12px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 16px; border-top:1px solid #cbd5e1; background:var(--bg); margin-top:auto; flex-shrink:0;">
           <span class="text-muted" style="font-size:12px;">Mostrando ${inicio + 1}–${fin} de ${total}</span>
           <div style="display:flex; align-items:center; gap:6px;">
             <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-prev"
@@ -177,7 +177,7 @@ window.Pages.dashboard = {
                     style="padding:4px 10px; font-size:12px;">
               ‹ Anterior
             </button>
-            <span style="font-size:12px; font-weight:700; padding:3px 9px; border-radius:6px; background:var(--surface, #fff); border:1px solid var(--border); color:var(--text);">
+            <span style="font-size:12px; font-weight:700; padding:3px 9px; border-radius:6px; background:var(--surface, #fff); border:1px solid #cbd5e1; color:var(--text);">
               ${this.stockCriticoPagina} / ${totalPaginas}
             </span>
             <button type="button" class="btn btn-secondary btn-sm" id="stock-critico-next"
@@ -191,7 +191,7 @@ window.Pages.dashboard = {
       : '';
 
     stockList.innerHTML = `
-      <div>${itemsHTML}</div>
+      <div style="flex:1; overflow:hidden;">${itemsHTML}</div>
       ${paginationHTML}
     `;
 
@@ -222,13 +222,11 @@ window.Pages.dashboard = {
         window.api.config.obtener('clave_maestra_recuperacion').catch(() => ''),
       ]);
 
-      // Verificar si el administrador aún no configuró la Clave Maestra
       const esAdmin = !App.user?.rol || /admin/i.test(App.user.rol);
       if (esAdmin && !String(claveMaestra || '').trim()) {
         this.renderSecurityAlert();
       }
 
-      // Métricas del día
       document.getElementById('metric-efectivo-dia').textContent =
         App.formatCurrency(ingresosDia.Efectivo.total);
       document.getElementById('metric-efectivo-dia-qty').textContent =
@@ -242,20 +240,18 @@ window.Pages.dashboard = {
       document.getElementById('metric-total-dia').textContent =
         App.formatCurrency(ingresosDia.total_general);
 
-      // Métricas del mes
       const totalMesQty = ingresosMes.Efectivo.cantidad_ventas + ingresosMes.Transferencia.cantidad_ventas;
       document.getElementById('metric-total-mes').textContent =
         App.formatCurrency(ingresosMes.total_general);
       document.getElementById('metric-total-mes-qty').textContent =
         `${totalMesQty} venta(s) en el mes`;
 
-      // Top 5 productos
       const tbody = document.getElementById('top-productos-body');
       if (topProductos.length === 0) {
         tbody.innerHTML = '<tr><td colspan="4" class="table-empty"><p>Sin ventas este mes</p></td></tr>';
       } else {
         tbody.innerHTML = topProductos.map((p, i) => `
-          <tr>
+          <tr style="border-bottom:1px solid #cbd5e1;">
             <td><span class="badge badge-primary">${i + 1}</span></td>
             <td>
               <div class="font-bold">${App.escapeHtml(p.nombre)}</div>
@@ -267,7 +263,6 @@ window.Pages.dashboard = {
         `).join('');
       }
 
-      // Stock crítico (paginado de a 5)
       this.stockCriticoItems = Array.isArray(stockCritico) ? stockCritico : [];
       this.renderStockCritico();
     } catch (error) {

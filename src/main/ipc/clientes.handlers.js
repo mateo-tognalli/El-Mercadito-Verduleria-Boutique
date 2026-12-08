@@ -7,7 +7,15 @@ function normalizarSoloDigitos(valor) {
   return String(valor).replace(/\D/g, '');
 }
 
-function validarDatosCliente({ telefono, cuit_dni }) {
+function validarDatosCliente({ nombre, telefono, cuit_dni }) {
+  const nombreLimpio = String(nombre || '').trim();
+  if (!nombreLimpio) {
+    throw new Error('El nombre del cliente es requerido.');
+  }
+  if (/\d/.test(nombreLimpio)) {
+    throw new Error('El nombre del cliente no puede contener números.');
+  }
+
   const telLimpio = normalizarSoloDigitos(telefono);
   const cuitLimpio = normalizarSoloDigitos(cuit_dni);
 
@@ -20,6 +28,7 @@ function validarDatosCliente({ telefono, cuit_dni }) {
   }
 
   return {
+    nombre: nombreLimpio,
     telefono: telLimpio || null,
     cuit_dni: cuitLimpio || null,
   };
@@ -60,13 +69,11 @@ function registerClientesHandlers() {
 
   ipcMain.handle('clientes:crear', async (_event, data) => {
     const { nombre, telefono, direccion, cuit_dni } = data;
-    if (!nombre || nombre.trim() === '') throw new Error('El nombre del cliente es requerido.');
-
-    const limpios = validarDatosCliente({ telefono, cuit_dni });
+    const limpios = validarDatosCliente({ nombre, telefono, cuit_dni });
 
     const [result] = await query(
       'INSERT INTO clientes (nombre, telefono, direccion, cuit_dni) VALUES (?, ?, ?, ?)',
-      [nombre.trim(), limpios.telefono, direccion?.trim() || null, limpios.cuit_dni]
+      [limpios.nombre, limpios.telefono, direccion?.trim() || null, limpios.cuit_dni]
     );
     cluster.notifyDataMutated('clientes');
     return { id: result.insertId, success: true };
@@ -75,13 +82,12 @@ function registerClientesHandlers() {
   ipcMain.handle('clientes:actualizar', async (_event, data) => {
     const { id, nombre, telefono, direccion, cuit_dni } = data;
     if (!id) throw new Error('El ID del cliente es requerido.');
-    if (!nombre || nombre.trim() === '') throw new Error('El nombre es requerido.');
 
-    const limpios = validarDatosCliente({ telefono, cuit_dni });
+    const limpios = validarDatosCliente({ nombre, telefono, cuit_dni });
 
     const [result] = await query(
       'UPDATE clientes SET nombre = ?, telefono = ?, direccion = ?, cuit_dni = ? WHERE id = ? AND deleted_at IS NULL',
-      [nombre.trim(), limpios.telefono, direccion?.trim() || null, limpios.cuit_dni, id]
+      [limpios.nombre, limpios.telefono, direccion?.trim() || null, limpios.cuit_dni, id]
     );
     if (result.affectedRows === 0) throw new Error('Cliente no encontrado o ya eliminado.');
 

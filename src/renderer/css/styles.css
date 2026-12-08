@@ -2028,7 +2028,7 @@ tbody td {
 }
 
 /* ============================================================
-   AJUSTES DE ALINEACIÓN DE MODALES, SIDEBAR LEGIBLE Y SEARCH
+   AJUSTES DE ALINEACIÓN, SIDEBAR, BUSCADORES REDONDEADOS Y BORDES
    ============================================================ */
 
 /* Alineación perfecta de filas de formularios aunque un label tenga 2 líneas */
@@ -2039,16 +2039,29 @@ tbody td {
   justify-content: flex-end;
 }
 
-/* Buscadores más anchos manteniendo su altura original */
+/* Buscadores anchos con sombra redondeada limpia (sin puntas cuadradas) */
 .search-bar {
   position: relative;
   width: 100%;
   max-width: 680px;
   flex: 1 1 480px;
+  overflow: visible !important;
 }
 
 .search-bar .form-input {
   width: 100%;
+  border-radius: 10px !important;
+}
+
+.search-bar .form-input:focus {
+  outline: none !important;
+  border-color: var(--primary, #1a6b3c) !important;
+  box-shadow: 0 0 0 3px rgba(26, 107, 60, 0.16) !important;
+}
+
+/* Líneas divisorias más oscuras y legibles en tablas generales */
+table tbody td {
+  border-bottom-color: #cbd5e1 !important;
 }
 
 /* Sidebar con títulos y secciones más grandes y legibles sin scroll vertical */

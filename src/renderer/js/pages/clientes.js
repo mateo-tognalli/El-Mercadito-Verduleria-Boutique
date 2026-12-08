@@ -1,6 +1,6 @@
 // ============================================================
 // src/renderer/js/pages/clientes.js
-// CRUD de Clientes con validación estricta de teléfono y CUIT/DNI
+// CRUD de Clientes con validación de Nombre (sin números) y Teléfono/CUIT numéricos
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -11,6 +11,10 @@ window.Pages.clientes = {
 
   soloDigitos(valor, maxLen = 20) {
     return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
+  },
+
+  sinNumeros(valor) {
+    return String(valor || '').replace(/\d/g, '');
   },
 
   bindSoloNumeros(inputId, maxLen = 20) {
@@ -30,8 +34,34 @@ window.Pages.clientes = {
       const limpio = this.soloDigitos(textoPegado, maxLen);
       const start = input.selectionStart ?? input.value.length;
       const end = input.selectionEnd ?? input.value.length;
-      const combinado = (input.value.slice(0, start) + limpio + input.value.slice(end)).slice(0, maxLen);
-      input.value = combinado;
+      input.value = (input.value.slice(0, start) + limpio + input.value.slice(end)).slice(0, maxLen);
+    });
+  },
+
+  bindSinNumeros(inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('keydown', (e) => {
+      if (/^\d$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+      }
+    });
+
+    input.addEventListener('input', () => {
+      const limpio = this.sinNumeros(input.value);
+      if (input.value !== limpio) {
+        input.value = limpio;
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const textoPegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const limpio = this.sinNumeros(textoPegado);
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      input.value = input.value.slice(0, start) + limpio + input.value.slice(end);
     });
   },
 
@@ -181,7 +211,7 @@ window.Pages.clientes = {
       title: id ? 'Editar Cliente' : 'Nuevo Cliente',
       body: `
         <div class="form-group">
-          <label class="form-label">Nombre *</label>
+          <label class="form-label">Nombre * (solo letras)</label>
           <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(data.nombre || '')}" placeholder="Nombre completo">
         </div>
         <div class="form-row">
@@ -203,18 +233,23 @@ window.Pages.clientes = {
       `,
       saveText: id ? 'Actualizar' : 'Crear Cliente',
       onSave: async () => {
+        const nombreVal = this.sinNumeros(document.getElementById('form-nombre').value).trim();
         const telefonoVal = this.soloDigitos(document.getElementById('form-telefono').value, 20);
         const cuitVal = this.soloDigitos(document.getElementById('form-cuit').value, 11);
 
         const formData = {
-          nombre: document.getElementById('form-nombre').value.trim(),
+          nombre: nombreVal,
           telefono: telefonoVal,
           cuit_dni: cuitVal,
           direccion: document.getElementById('form-direccion').value.trim(),
         };
 
         if (!formData.nombre) {
-          Toast.warning('El nombre es obligatorio.');
+          Toast.warning('El nombre es obligatorio y no puede contener números.');
+          return;
+        }
+        if (/\d/.test(formData.nombre)) {
+          Toast.warning('El nombre del cliente no puede contener números.');
           return;
         }
         if (formData.telefono && (formData.telefono.length < 6 || formData.telefono.length > 20)) {
@@ -243,6 +278,7 @@ window.Pages.clientes = {
         }
       },
       onOpen: () => {
+        this.bindSinNumeros('form-nombre');
         this.bindSoloNumeros('form-telefono', 20);
         this.bindSoloNumeros('form-cuit', 11);
         document.getElementById('form-nombre')?.focus();
