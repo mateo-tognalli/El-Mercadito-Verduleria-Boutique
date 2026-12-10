@@ -322,6 +322,14 @@ class LanClusterManager extends EventEmitter {
         break;
       }
 
+      case 'MASTER_STEPDOWN': {
+        if (this.role === 'SLAVE' && (!this.masterInfo || this.masterInfo.nodeId === msg.senderId)) {
+          console.log(`[LAN-CLUSTER] Master ${msg.terminalName} cerró sesión. Iniciando promoción inmediata...`);
+          this.triggerFailoverElection();
+        }
+        break;
+      }
+
       case 'MASTER_ANNOUNCE':
       case 'HEARTBEAT': {
         const incoming = {
@@ -745,19 +753,41 @@ class LanClusterManager extends EventEmitter {
   }
 
   async stop() {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
-    if (this.syncTimer) clearInterval(this.syncTimer);
+    const wasMaster = this.role === 'MASTER';
+    this.role = 'STOPPED';
+
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    if (this.syncTimer) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+
+    // Avisar a las demás cajas si éramos MASTER para que promuevan otro nodo al instante
+    if (wasMaster && this.socket) {
+      this.broadcastPacket({ type: 'MASTER_STEPDOWN' });
+      await new Promise((r) => setTimeout(r, 80));
+      this.broadcastPacket({ type: 'MASTER_STEPDOWN' });
+      await new Promise((r) => setTimeout(r, 60));
+    }
+
     if (this._monitorConn) {
       try { await this._monitorConn.end(); } catch { }
       this._monitorConn = null;
     }
+
     if (this.socket) {
-      try {
-        this.socket.close();
-      } catch { }
+      try { this.socket.close(); } catch { }
       this.socket = null;
     }
+
+    await mysqlEmbedded.stop();
   }
 }
 

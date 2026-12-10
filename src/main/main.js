@@ -6,7 +6,6 @@ ensureDirectories();
 require('dotenv').config({ path: paths.envFile });
 
 const cluster = require('./lan-cluster');
-const mysqlEmbedded = require('./mysql-embedded');
 const { bootstrapDatabase } = require('./db-bootstrap');
 const { initPool, testConnection, closePool } = require('./database');
 const { registerAllHandlers } = require('./ipc');
@@ -16,7 +15,7 @@ let isQuitting = false;
 
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
-  app.quit();
+  app.exit(0);
 } else {
   app.on('second-instance', () => {
     if (mainWindow) {
@@ -51,7 +50,6 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
 
-  // Abrir siempre maximizada ocupando toda la pantalla útil
   mainWindow.once('ready-to-show', () => {
     mainWindow.maximize();
     mainWindow.show();
@@ -116,9 +114,9 @@ app.whenReady().then(async () => {
       `No se pudo inicializar el sistema o la base de datos.\n\nDetalle: ${err.message}`
     );
     isQuitting = true;
+    await closePool().catch(() => { });
     await cluster.stop().catch(() => { });
-    await mysqlEmbedded.stop().catch(() => { });
-    app.quit();
+    app.exit(1);
     return;
   }
 
@@ -141,15 +139,11 @@ app.on('before-quit', async (event) => {
   isQuitting = true;
 
   const shutdownWork = (async () => {
-    try {
-      await cluster.stop();
-      await closePool();
-    } finally {
-      await mysqlEmbedded.stop();
-    }
+    await closePool().catch(() => { });
+    await cluster.stop().catch(() => { });
   })();
 
-  const timeoutGuard = new Promise((resolve) => setTimeout(resolve, 5000));
-  await Promise.race([shutdownWork, timeoutGuard]).catch(() => { });
-  app.quit();
+  const timeoutGuard = new Promise((resolve) => setTimeout(resolve, 8000));
+  await Promise.race([shutdownWork, timeoutGuard]);
+  app.exit(0);
 });

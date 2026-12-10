@@ -8,6 +8,7 @@ const { paths } = require('./paths');
 class MySQLEmbeddedManager {
   constructor() {
     this.process = null;
+    this._stoppingPromise = null;
     this.port = Number(process.env.DB_PORT) || 3307;
     this.rootUser = 'root';
     this.rootPassword = '';
@@ -93,23 +94,6 @@ class MySQLEmbeddedManager {
     } catch { }
   }
 
-  createBootstrapInitFile() {
-    const initSqlPath = path.join(paths.userData, 'mysql-bootstrap-init.sql');
-    const escapedPass = this.lanPassword.replace(/'/g, "''");
-    const sql = [
-      "CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED BY '';",
-      "GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;",
-      `CREATE DATABASE IF NOT EXISTS \`${this.dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
-      `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}';`,
-      `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}';`,
-      `GRANT ALL PRIVILEGES ON \`${this.dbName}\`.* TO '${this.lanUser}'@'%' WITH GRANT OPTION;`,
-      `GRANT PROCESS ON *.* TO '${this.lanUser}'@'%';`,
-      'FLUSH PRIVILEGES;'
-    ].join('\n');
-    fs.writeFileSync(initSqlPath, sql, 'utf8');
-    return initSqlPath;
-  }
-
   async initializeDataDir() {
     const mysqlSystemDir = path.join(this.dataDir, 'mysql');
     if (fs.existsSync(mysqlSystemDir)) return false;
@@ -150,41 +134,27 @@ class MySQLEmbeddedManager {
       this.port = 3307;
     }
 
-    if (this.isRunning && (await this.isPortOpen(this.port))) {
+    if (this.isRunning && this.process && (await this.isPortOpen(this.port))) {
       return { host: '127.0.0.1', port: this.port };
-    }
-
-    if (!this.process && (await this.isPortOpen(this.port))) {
-      try {
-        await this.configureLanPrivileges();
-        this.isRunning = true;
-        this.ensureWindowsFirewallRule();
-        return { host: '127.0.0.1', port: this.port };
-      } catch {
-        // Si quedó un mysqld.exe propio colgado tras un cierre abrupto, liberarlo antes de reintentar
-        this.killOrphanProcess();
-        await new Promise((r) => setTimeout(r, 400));
-      }
-    }
-
-    while (await this.isPortOpen(this.port)) {
-      try {
-        await this.configureLanPrivileges();
-        this.isRunning = true;
-        this.ensureWindowsFirewallRule();
-        return { host: '127.0.0.1', port: this.port };
-      } catch {
-        this.port += 1;
-      }
     }
 
     if (!fs.existsSync(this.mysqldPath)) {
       throw new Error(`Binario de MySQL no encontrado en: ${this.mysqldPath}`);
     }
 
+    // Limpiar cualquier instancia previa huérfana de este mismo binario antes de iniciar
+    if (!this.process && (await this.isPortOpen(this.port))) {
+      this.killOrphanProcess();
+      await new Promise((r) => setTimeout(r, 400));
+    }
+
+    // Si otro servicio externo ocupa el puerto, buscar el siguiente libre
+    while (await this.isPortOpen(this.port)) {
+      this.port += 1;
+    }
+
     await this.initializeDataDir();
     this.ensureWindowsFirewallRule();
-    const initSqlPath = this.createBootstrapInitFile();
 
     const args = [
       `--basedir=${this.baseDir}`,
@@ -196,8 +166,7 @@ class MySQLEmbeddedManager {
       '--default-time-zone=-03:00',
       '--max-connections=150',
       '--innodb-flush-log-at-trx-commit=1',
-      '--skip-name-resolve',
-      `--init-file=${initSqlPath}`
+      '--skip-name-resolve'
     ];
 
     let earlyExitError = null;
@@ -279,38 +248,61 @@ class MySQLEmbeddedManager {
   }
 
   async stop() {
-    const proc = this.process;
-    if (!proc) return;
+    if (this._stoppingPromise) return this._stoppingPromise;
 
-    const exitPromise = new Promise((resolve) => {
-      if (proc.exitCode !== null) {
-        resolve();
-        return;
-      }
-      proc.once('exit', resolve);
-      setTimeout(resolve, 3500);
-    });
-
-    try {
-      const conn = await mysql.createConnection({
-        host: '127.0.0.1',
-        port: this.port,
-        user: this.rootUser,
-        password: this.rootPassword,
-        connectTimeout: 1500
-      });
-      await conn.query('SHUTDOWN');
-      await conn.end();
-      await exitPromise;
-    } catch {
+    this._stoppingPromise = (async () => {
+      const proc = this.process;
       try {
-        if (proc.exitCode === null) proc.kill('SIGTERM');
-      } catch { }
-      await exitPromise;
-    } finally {
-      this.process = null;
-      this.isRunning = false;
-    }
+        if (proc && proc.exitCode === null) {
+          const waitForExit = (timeoutMs) =>
+            new Promise((resolve) => {
+              if (proc.exitCode !== null) return resolve(true);
+              let settled = false;
+              const onExit = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(true);
+              };
+              const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                proc.removeListener('exit', onExit);
+                resolve(proc.exitCode !== null);
+              }, timeoutMs);
+              proc.once('exit', onExit);
+            });
+
+          // 1. Apagado limpio vía SQL SHUTDOWN para vaciar buffers InnoDB
+          try {
+            const conn = await mysql.createConnection({
+              host: '127.0.0.1',
+              port: this.port,
+              user: this.rootUser,
+              password: this.rootPassword,
+              connectTimeout: 1500
+            });
+            await conn.query('SHUTDOWN');
+            await conn.end().catch(() => { });
+          } catch { }
+
+          // 2. Esperar hasta 4.5s a que mysqld.exe cierre solo; si sigue abierto, forzar cierre
+          const exitedGracefully = await waitForExit(4500);
+          if (!exitedGracefully && proc.exitCode === null) {
+            try { proc.kill('SIGKILL'); } catch { }
+            await waitForExit(1000);
+          }
+        }
+      } finally {
+        // Garantizar que ningún mysqld.exe propio quede huérfano en Windows
+        this.killOrphanProcess();
+        this.process = null;
+        this.isRunning = false;
+        this._stoppingPromise = null;
+      }
+    })();
+
+    return this._stoppingPromise;
   }
 }
 

@@ -51,7 +51,7 @@
   --shadow-xl: 0 18px 48px rgba(15, 23, 42, 0.18);
 
   /* Layout */
-  --sidebar-width: 260px;
+  --sidebar-width: 272px;
   --header-height: 64px;
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -285,7 +285,7 @@ img {
 .theme-switch-floating {
   position: fixed;
   top: 20px;
-  right: 24px;
+  left: 24px;
   z-index: 160;
   padding: 5px 8px;
   border-radius: 999px;
@@ -318,17 +318,18 @@ html[data-theme="dark"] .sidebar {
 }
 
 .sidebar-brand {
-  padding: 20px 14px 20px 18px;
+  padding: 16px 14px 16px 16px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
+  flex-shrink: 0;
 }
 
 .sidebar-brand-icon {
-  width: 40px;
-  height: 40px;
-  background: rgba(255, 255, 255, 0.92);
+  width: 48px;
+  height: 48px;
+  background: rgba(255, 255, 255, 0.94);
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -336,7 +337,7 @@ html[data-theme="dark"] .sidebar {
   flex-shrink: 0;
   overflow: hidden;
   padding: 3px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
 }
 
 .sidebar-logo {
@@ -353,8 +354,8 @@ html[data-theme="dark"] .sidebar {
 }
 
 .sidebar-brand-text h1 {
-  font-size: 14.5px;
-  font-weight: 700;
+  font-size: 16.5px;
+  font-weight: 800;
   line-height: 1.2;
   letter-spacing: -0.3px;
   white-space: nowrap;
@@ -364,11 +365,12 @@ html[data-theme="dark"] .sidebar {
 
 .sidebar-brand-text span {
   display: block;
-  font-size: 10px;
-  color: rgba(255, 255, 255, 0.55);
-  font-weight: 400;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.6);
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.6px;
+  margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -389,7 +391,7 @@ html[data-theme="dark"] .sidebar {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 1.5px;
-  color: rgba(255, 255, 255, 0.35);
+  color: rgba(255, 255, 255, 0.42);
   padding: 10px 14px 6px;
 }
 
@@ -399,7 +401,7 @@ html[data-theme="dark"] .sidebar {
   gap: 12px;
   padding: 10px 14px;
   border-radius: var(--radius-sm);
-  color: rgba(255, 255, 255, 0.65);
+  color: rgba(255, 255, 255, 0.68);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -413,11 +415,11 @@ html[data-theme="dark"] .sidebar {
 
 .sidebar-nav-item:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.9);
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .sidebar-nav-item.active {
-  background: rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.14);
   color: #FFFFFF;
   font-weight: 600;
 }
@@ -429,7 +431,7 @@ html[data-theme="dark"] .sidebar {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  opacity: 0.8;
+  opacity: 0.85;
 }
 
 .sidebar-nav-item.active .nav-icon {
@@ -483,7 +485,7 @@ html[data-theme="dark"] .sidebar {
 
 .sidebar-user-role {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgba(255, 255, 255, 0.5);
 }
 
 .btn-logout {
@@ -494,7 +496,7 @@ html[data-theme="dark"] .sidebar {
   padding: 10px 14px;
   border: none;
   background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.5);
+  color: rgba(255, 255, 255, 0.55);
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 500;
@@ -2298,7 +2300,7 @@ html[data-theme="dark"] table tbody td {
   border-bottom-color: var(--border-light) !important;
 }
 
-/* Sidebar con títulos y secciones más grandes y legibles sin scroll vertical */
+/* Sidebar con secciones compactas y legibles tanto para Admin como Empleado */
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -2320,34 +2322,31 @@ html[data-theme="dark"] table tbody td {
 .sidebar-nav {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 6px 12px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 10px;
 }
 
 .sidebar-nav-section {
-  margin-top: 6px;
-  margin-bottom: 2px;
-}
-
-.sidebar-nav-section:first-child {
   margin-top: 0;
+  margin-bottom: 0;
 }
 
 .sidebar-section-title,
 .sidebar-nav-label {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   padding: 2px 10px;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
 }
 
 .sidebar-nav-item {
-  padding: 6px 12px;
+  padding: 6.5px 12px;
   margin-bottom: 1px;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1.25;
 }
@@ -2357,14 +2356,9 @@ html[data-theme="dark"] table tbody td {
   flex-shrink: 0;
 }
 
-/* Compactar espaciado de secciones en sidebar únicamente para rol Empleado */
+/* Espaciado cómodo en sidebar para rol Empleado */
 .sidebar.sidebar-empleado .sidebar-nav {
   justify-content: flex-start;
   gap: 14px;
   padding-top: 12px;
-}
-
-.sidebar.sidebar-empleado .sidebar-nav-section {
-  margin-top: 0;
-  margin-bottom: 0;
 }
