@@ -12,6 +12,71 @@ window.Pages.productos = {
   limite: 50,
   _searchTimeout: null,
 
+  normalizarNombreProducto(valor) {
+    const limpio = String(valor || '').replace(/\s+/g, ' ').trim();
+    if (!limpio) return '';
+    return limpio.charAt(0).toLocaleUpperCase('es-AR') + limpio.slice(1);
+  },
+
+  formatearProductoEnVivo(valor) {
+    return String(valor || '')
+      .replace(/^\s+/, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^(\p{L})/u, (primeraLetra) => primeraLetra.toLocaleUpperCase('es-AR'));
+  },
+
+  bindNombreProductoInput(inputId) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('input', () => {
+      const valorOriginal = input.value;
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      const formateado = this.formatearProductoEnVivo(valorOriginal);
+
+      if (valorOriginal !== formateado) {
+        const diff = valorOriginal.length - formateado.length;
+        input.value = formateado;
+        if (start !== null && end !== null) {
+          const newPos = Math.max(0, start - diff);
+          input.setSelectionRange(newPos, newPos);
+        }
+      }
+    });
+
+    input.addEventListener('blur', () => {
+      input.value = this.normalizarNombreProducto(input.value);
+    });
+  },
+
+  bindNumeroDecimalNoNegativo(inputId, maxDecimals = 2) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+
+    input.addEventListener('keydown', (e) => {
+      if (['-', '+', 'e', 'E'].includes(e.key)) {
+        e.preventDefault();
+      }
+    });
+
+    input.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const pegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const limpio = pegado
+        .replace(',', '.')
+        .replace(/[^0-9.]/g, '')
+        .replace(/(\..*)\./g, '$1');
+      if (!limpio) return;
+      const num = parseFloat(limpio);
+      if (Number.isFinite(num) && num >= 0) {
+        const factor = Math.pow(10, maxDecimals);
+        input.value = String(Math.round(num * factor) / factor);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+  },
+
   parseStockDecimal(val, fallback = 0) {
     if (val === '' || val === null || val === undefined) return fallback;
     const num = Number(String(val).replace(',', '.'));
@@ -210,6 +275,7 @@ window.Pages.productos = {
       tbody.innerHTML = productos.map(p => {
         const stock = parseFloat(p.stock) || 0;
         const stockMin = parseFloat(p.stock_minimo) || 0;
+        const nombreFormateado = this.normalizarNombreProducto(p.nombre);
 
         let stockBadgeStyle =
           'display:inline-flex; align-items:center; justify-content:center; padding:3px 10px; border-radius:8px; font-size:12.5px; font-weight:700; white-space:nowrap; ';
@@ -228,7 +294,7 @@ window.Pages.productos = {
         return `
           <tr>
             <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${codigoHtml}</td>
-            <td class="font-bold" style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(p.nombre)}">${App.escapeHtml(p.nombre)}</td>
+            <td class="font-bold" style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(nombreFormateado)}">${App.escapeHtml(nombreFormateado)}</td>
             <td style="text-align:left; vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.proveedor_nombre ? App.escapeHtml(p.proveedor_nombre) : '<span class="text-muted">—</span>'}</td>
             ${isAdmin ? `<td style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.costo)}</td>` : ''}
             <td class="font-bold" style="text-align:left; vertical-align:middle; white-space:nowrap;">${App.formatCurrency(p.precio_venta)}</td>
@@ -241,7 +307,7 @@ window.Pages.productos = {
                   <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
                     ${App.icons.edit}
                   </button>
-                  <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(p.nombre)}" title="Eliminar">
+                  <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${p.id}" data-nombre="${App.escapeHtml(nombreFormateado)}" title="Eliminar">
                     ${App.icons.trash}
                   </button>
                 </div>
@@ -275,6 +341,7 @@ window.Pages.productos = {
       }
     }
 
+    const nombreInicial = this.normalizarNombreProducto(data.nombre || '');
     const proveedorOptions = this.proveedoresList.map(p =>
       `<option value="${p.id}" ${p.id == data.proveedor_id ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`
     ).join('');
@@ -296,7 +363,7 @@ window.Pages.productos = {
           <div class="form-group">
             <label class="form-label">Código de Barras / SKU</label>
             <div style="display:flex; gap:6px; align-items:center;">
-              <input type="text" id="form-codigo" class="form-input" value="${App.escapeHtml(data.codigo_barras || '')}" placeholder="Escanear o generar">
+              <input type="text" id="form-codigo" class="form-input" maxlength="50" value="${App.escapeHtml(data.codigo_barras || '')}" placeholder="Escanear o generar">
               <button type="button" id="btn-generar-codigo" class="btn btn-secondary btn-sm"
                       title="Generar código interno EAN-13 aleatorio (13 dígitos)"
                       style="flex-shrink:0; height:38px; padding:0 10px; display:inline-flex; align-items:center; justify-content:center;">
@@ -318,16 +385,16 @@ window.Pages.productos = {
         </div>
         <div class="form-group">
           <label class="form-label">Nombre del Producto *</label>
-          <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(data.nombre || '')}" placeholder="Ej: Tomate Redondo">
+          <input type="text" id="form-nombre" class="form-input" maxlength="150" value="${App.escapeHtml(nombreInicial)}" placeholder="Ej: Tomate redondo">
         </div>
         <div class="form-row-3">
           <div class="form-group">
             <label class="form-label">Costo</label>
-            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="0.01" min="0" inputmode="decimal">
+            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="0.01" min="0" max="999999999.99" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Precio Venta (Final)</label>
-            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="0.01" min="0" inputmode="decimal">
+            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="0.01" min="0" max="999999999.99" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Alícuota IVA</label>
@@ -345,43 +412,99 @@ window.Pages.productos = {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Stock Actual (unidades o kg)</label>
-            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="any" min="0" inputmode="decimal">
+            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="any" min="0" max="9999999.999" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Stock Mínimo (alerta)</label>
-            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="any" min="0" inputmode="decimal">
+            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="any" min="0" max="9999999.999" inputmode="decimal">
           </div>
         </div>
       `,
       saveText: id ? 'Actualizar' : 'Crear Producto',
       onSave: async () => {
-        const rawCosto = document.getElementById('form-costo').value;
-        const rawPrecio = document.getElementById('form-precio').value;
-        const rawStock = document.getElementById('form-stock').value;
-        const rawStockMin = document.getElementById('form-stock-min').value;
-        const costoNum = parseFloat(rawCosto) || 0;
-        const precioNum = parseFloat(rawPrecio) || 0;
+        const rawCodigo = document.getElementById('form-codigo').value.replace(/\s+/g, '').trim();
+        const rawNombreInput = document.getElementById('form-nombre').value;
+        const nombreNormalizado = this.normalizarNombreProducto(rawNombreInput);
+        const rawCosto = document.getElementById('form-costo').value.trim();
+        const rawPrecio = document.getElementById('form-precio').value.trim();
+        const rawStock = document.getElementById('form-stock').value.trim();
+        const rawStockMin = document.getElementById('form-stock-min').value.trim();
 
-        if (costoNum < 0 || precioNum < 0) {
-          Toast.warning('Los importes de costo y precio no pueden ser negativos.');
+        if (rawCodigo.length > 50) {
+          Toast.warning('El código de barras no puede superar los 50 caracteres.');
+          return;
+        }
+
+        if (!nombreNormalizado) {
+          Toast.warning('El nombre del producto es obligatorio.');
+          document.getElementById('form-nombre')?.focus();
+          return;
+        }
+
+        if (nombreNormalizado.length < 2) {
+          Toast.warning('El nombre del producto debe tener al menos 2 caracteres.');
+          document.getElementById('form-nombre')?.focus();
+          return;
+        }
+
+        if (nombreNormalizado.length > 150) {
+          Toast.warning('El nombre del producto no puede superar los 150 caracteres.');
+          document.getElementById('form-nombre')?.focus();
+          return;
+        }
+
+        if (!/\p{L}/u.test(nombreNormalizado)) {
+          Toast.warning('El nombre del producto debe contener al menos una letra.');
+          document.getElementById('form-nombre')?.focus();
+          return;
+        }
+
+        const costoNum = rawCosto === '' ? 0 : Number(rawCosto.replace(',', '.'));
+        const precioNum = rawPrecio === '' ? 0 : Number(rawPrecio.replace(',', '.'));
+
+        if (!Number.isFinite(costoNum) || costoNum < 0 || costoNum > 999999999.99) {
+          Toast.warning('El costo debe ser un número válido mayor o igual a 0.');
+          document.getElementById('form-costo')?.focus();
+          return;
+        }
+
+        if (!Number.isFinite(precioNum) || precioNum < 0 || precioNum > 999999999.99) {
+          Toast.warning('El precio de venta debe ser un número válido mayor o igual a 0.');
+          document.getElementById('form-precio')?.focus();
+          return;
+        }
+
+        const stockNum = rawStock === '' ? 0 : Number(rawStock.replace(',', '.'));
+        const stockMinNum = rawStockMin === '' ? 0 : Number(rawStockMin.replace(',', '.'));
+
+        if (!Number.isFinite(stockNum) || stockNum < 0 || stockNum > 9999999.999) {
+          Toast.warning('El stock actual debe ser un número válido mayor o igual a 0.');
+          document.getElementById('form-stock')?.focus();
+          return;
+        }
+
+        if (!Number.isFinite(stockMinNum) || stockMinNum < 0 || stockMinNum > 9999999.999) {
+          Toast.warning('El stock mínimo debe ser un número válido mayor o igual a 0.');
+          document.getElementById('form-stock-min')?.focus();
+          return;
+        }
+
+        const alicuotaVal = Number(document.getElementById('form-iva').value);
+        if (![0, 2.5, 5, 10.5, 21, 27].includes(alicuotaVal)) {
+          Toast.warning('Seleccioná una alícuota de IVA válida.');
           return;
         }
 
         const formData = {
-          codigo_barras: document.getElementById('form-codigo').value.trim(),
-          nombre: document.getElementById('form-nombre').value.trim(),
-          costo: rawCosto === '' ? '0' : rawCosto,
-          precio_venta: rawPrecio === '' ? '0' : rawPrecio,
-          alicuota_iva: document.getElementById('form-iva').value,
-          stock: rawStock === '' ? '0' : String(this.parseStockDecimal(rawStock, 0)),
-          stock_minimo: rawStockMin === '' ? '0' : String(this.parseStockDecimal(rawStockMin, 0)),
+          codigo_barras: rawCodigo,
+          nombre: nombreNormalizado,
+          costo: String(Math.round(costoNum * 100) / 100),
+          precio_venta: String(Math.round(precioNum * 100) / 100),
+          alicuota_iva: String(alicuotaVal),
+          stock: String(this.parseStockDecimal(stockNum, 0)),
+          stock_minimo: String(this.parseStockDecimal(stockMinNum, 0)),
           proveedor_id: document.getElementById('form-proveedor').value || null,
         };
-
-        if (!formData.nombre) {
-          Toast.warning('El nombre del producto es obligatorio.');
-          return;
-        }
 
         Modal.setLoading(true);
         try {
@@ -400,20 +523,11 @@ window.Pages.productos = {
         }
       },
       onOpen: () => {
-        const bindNoNegativo = (inputId) => {
-          const input = document.getElementById(inputId);
-          if (!input) return;
-          input.addEventListener('keydown', (e) => {
-            if (e.key === '-' || e.key === 'e' || e.key === 'E') {
-              e.preventDefault();
-            }
-          });
-        };
-
-        bindNoNegativo('form-costo');
-        bindNoNegativo('form-precio');
-        bindNoNegativo('form-stock');
-        bindNoNegativo('form-stock-min');
+        this.bindNombreProductoInput('form-nombre');
+        this.bindNumeroDecimalNoNegativo('form-costo', 2);
+        this.bindNumeroDecimalNoNegativo('form-precio', 2);
+        this.bindNumeroDecimalNoNegativo('form-stock', 3);
+        this.bindNumeroDecimalNoNegativo('form-stock-min', 3);
 
         const costoInput = document.getElementById('form-costo');
         const precioInput = document.getElementById('form-precio');

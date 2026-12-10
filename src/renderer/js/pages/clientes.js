@@ -19,6 +19,21 @@ window.Pages.clientes = {
     return String(valor || '').replace(/\d/g, '');
   },
 
+  capitalizarNombreCompleto(valor) {
+    const limpio = this.sinNumeros(valor).replace(/\s+/g, ' ').trim();
+    if (!limpio) return '';
+    return limpio
+      .toLocaleLowerCase('es-AR')
+      .replace(/(^|\s)(\p{L})/gu, (_m, sep, letra) => sep + letra.toLocaleUpperCase('es-AR'));
+  },
+
+  formatearNombreEnVivo(valor) {
+    return this.sinNumeros(valor).replace(
+      /(\p{L})(\p{L}*)/gu,
+      (_m, primera, resto) => primera.toLocaleUpperCase('es-AR') + resto.toLocaleLowerCase('es-AR')
+    );
+  },
+
   bindSoloNumeros(inputId, maxLen = 20) {
     const input = document.getElementById(inputId);
     if (!input) return;
@@ -40,7 +55,7 @@ window.Pages.clientes = {
     });
   },
 
-  bindSinNumeros(inputId) {
+  bindNombreCapitalizado(inputId) {
     const input = document.getElementById(inputId);
     if (!input) return;
 
@@ -51,19 +66,19 @@ window.Pages.clientes = {
     });
 
     input.addEventListener('input', () => {
-      const limpio = this.sinNumeros(input.value);
-      if (input.value !== limpio) {
-        input.value = limpio;
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      const formateado = this.formatearNombreEnVivo(input.value);
+      if (input.value !== formateado) {
+        input.value = formateado;
+        if (start !== null && end !== null) {
+          input.setSelectionRange(start, end);
+        }
       }
     });
 
-    input.addEventListener('paste', (e) => {
-      e.preventDefault();
-      const textoPegado = (e.clipboardData || window.clipboardData)?.getData('text') || '';
-      const limpio = this.sinNumeros(textoPegado);
-      const start = input.selectionStart ?? input.value.length;
-      const end = input.selectionEnd ?? input.value.length;
-      input.value = input.value.slice(0, start) + limpio + input.value.slice(end);
+    input.addEventListener('blur', () => {
+      input.value = this.capitalizarNombreCompleto(input.value);
     });
   },
 
@@ -178,26 +193,29 @@ window.Pages.clientes = {
         return;
       }
 
-      tbody.innerHTML = clientes.map(c => `
-        <tr>
-          <td class="font-bold">${App.escapeHtml(c.nombre)}</td>
-          <td>${c.telefono ? App.escapeHtml(c.telefono) : '<span class="text-muted">—</span>'}</td>
-          <td class="truncate" style="max-width:200px;">${c.direccion ? App.escapeHtml(c.direccion) : '<span class="text-muted">—</span>'}</td>
-          <td>${c.cuit_dni ? `<span class="font-bold">${App.escapeHtml(c.cuit_dni)}</span>` : '<span class="text-muted">—</span>'}</td>
-          <td class="text-right">
-            <div class="table-actions" style="justify-content:flex-end;">
-              <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${c.id}" title="Editar">
-                ${App.icons.edit}
-              </button>
-              ${isAdmin ? `
-                <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${c.id}" data-nombre="${App.escapeHtml(c.nombre)}" title="Eliminar">
-                  ${App.icons.trash}
+      tbody.innerHTML = clientes.map(c => {
+        const nombreFormateado = this.capitalizarNombreCompleto(c.nombre);
+        return `
+          <tr>
+            <td class="font-bold">${App.escapeHtml(nombreFormateado)}</td>
+            <td>${c.telefono ? App.escapeHtml(c.telefono) : '<span class="text-muted">—</span>'}</td>
+            <td class="truncate" style="max-width:200px;">${c.direccion ? App.escapeHtml(c.direccion) : '<span class="text-muted">—</span>'}</td>
+            <td>${c.cuit_dni ? `<span class="font-bold">${App.escapeHtml(c.cuit_dni)}</span>` : '<span class="text-muted">—</span>'}</td>
+            <td class="text-right">
+              <div class="table-actions" style="justify-content:flex-end;">
+                <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${c.id}" title="Editar">
+                  ${App.icons.edit}
                 </button>
-              ` : ''}
-            </div>
-          </td>
-        </tr>
-      `).join('');
+                ${isAdmin ? `
+                  <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${c.id}" data-nombre="${App.escapeHtml(nombreFormateado)}" title="Eliminar">
+                    ${App.icons.trash}
+                  </button>
+                ` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
     } catch (error) {
       Toast.error('Error al cargar clientes: ' + error.message);
     }
@@ -215,6 +233,7 @@ window.Pages.clientes = {
       }
     }
 
+    const nombreInicial = this.capitalizarNombreCompleto(data.nombre || '');
     const telefonoLimpio = this.soloDigitos(data.telefono, 20);
     const cuitLimpio = this.soloDigitos(data.cuit_dni, 11);
 
@@ -223,7 +242,7 @@ window.Pages.clientes = {
       body: `
         <div class="form-group">
           <label class="form-label">Nombre * (solo letras)</label>
-          <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(data.nombre || '')}" placeholder="Nombre completo">
+          <input type="text" id="form-nombre" class="form-input" value="${App.escapeHtml(nombreInicial)}" placeholder="Ej: Mateo Fabrizio">
         </div>
         <div class="form-row">
           <div class="form-group">
@@ -244,7 +263,7 @@ window.Pages.clientes = {
       `,
       saveText: id ? 'Actualizar' : 'Crear Cliente',
       onSave: async () => {
-        const nombreVal = this.sinNumeros(document.getElementById('form-nombre').value).trim();
+        const nombreVal = this.capitalizarNombreCompleto(document.getElementById('form-nombre').value);
         const telefonoVal = this.soloDigitos(document.getElementById('form-telefono').value, 20);
         const cuitVal = this.soloDigitos(document.getElementById('form-cuit').value, 11);
 
@@ -289,7 +308,7 @@ window.Pages.clientes = {
         }
       },
       onOpen: () => {
-        this.bindSinNumeros('form-nombre');
+        this.bindNombreCapitalizado('form-nombre');
         this.bindSoloNumeros('form-telefono', 20);
         this.bindSoloNumeros('form-cuit', 11);
         document.getElementById('form-nombre')?.focus();

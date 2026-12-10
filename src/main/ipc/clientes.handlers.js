@@ -7,15 +7,24 @@ function normalizarSoloDigitos(valor) {
   return String(valor).replace(/\D/g, '');
 }
 
+function capitalizarNombreCompleto(valor) {
+  const limpio = String(valor || '').replace(/\s+/g, ' ').trim();
+  if (!limpio) return '';
+  return limpio
+    .toLocaleLowerCase('es-AR')
+    .replace(/(^|\s)(\p{L})/gu, (_m, sep, letra) => sep + letra.toLocaleUpperCase('es-AR'));
+}
+
 function validarDatosCliente({ nombre, telefono, cuit_dni }) {
-  const nombreLimpio = String(nombre || '').trim();
-  if (!nombreLimpio) {
+  const sinEspaciosExtra = String(nombre || '').replace(/\s+/g, ' ').trim();
+  if (!sinEspaciosExtra) {
     throw new Error('El nombre del cliente es requerido.');
   }
-  if (/\d/.test(nombreLimpio)) {
+  if (/\d/.test(sinEspaciosExtra)) {
     throw new Error('El nombre del cliente no puede contener números.');
   }
 
+  const nombreNormalizado = capitalizarNombreCompleto(sinEspaciosExtra);
   const telLimpio = normalizarSoloDigitos(telefono);
   const cuitLimpio = normalizarSoloDigitos(cuit_dni);
 
@@ -28,7 +37,7 @@ function validarDatosCliente({ nombre, telefono, cuit_dni }) {
   }
 
   return {
-    nombre: nombreLimpio,
+    nombre: nombreNormalizado,
     telefono: telLimpio || null,
     cuit_dni: cuitLimpio || null,
   };

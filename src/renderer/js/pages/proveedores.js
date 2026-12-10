@@ -162,7 +162,7 @@ window.Pages.proveedores = {
           <td class="font-bold">${App.escapeHtml(p.razon_social)}</td>
           <td>${p.contacto ? App.escapeHtml(p.contacto) : '<span class="text-muted">—</span>'}</td>
           <td>${p.telefono ? App.escapeHtml(p.telefono) : '<span class="text-muted">—</span>'}</td>
-          <td><span class="font-mono">${p.cuit ? App.escapeHtml(p.cuit) : '<span class="text-muted">—</span>'}</span></td>
+          <td>${p.cuit ? `<span class="font-bold">${App.escapeHtml(p.cuit)}</span>` : '<span class="text-muted">—</span>'}</td>
           ${isAdmin ? `
             <td class="text-right">
               <div class="table-actions" style="justify-content:flex-end;">
