@@ -7,6 +7,19 @@
   <meta http-equiv="Content-Security-Policy"
     content="default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:;">
   <title>El Mercadito — Sistema de Ventas</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('mercadito_theme');
+        var theme = (saved === 'dark' || saved === 'light')
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="css/styles.css">
 </head>
 
@@ -24,6 +37,32 @@
             <h1>El Mercadito</h1>
             <span>Verdulería Boutique</span>
           </div>
+          <button type="button" class="theme-switch" id="theme-toggle-sidebar" role="switch" aria-checked="false"
+            title="Cambiar a modo oscuro" aria-label="Alternar modo oscuro y claro">
+            <span class="theme-switch-track">
+              <span class="theme-switch-icon sun" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
+                  stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="4" />
+                  <line x1="12" y1="2" x2="12" y2="4" />
+                  <line x1="12" y1="20" x2="12" y2="22" />
+                  <line x1="4.93" y1="4.93" x2="6.34" y2="6.34" />
+                  <line x1="17.66" y1="17.66" x2="19.07" y2="19.07" />
+                  <line x1="2" y1="12" x2="4" y2="12" />
+                  <line x1="20" y1="12" x2="22" y2="12" />
+                  <line x1="4.93" y1="19.07" x2="6.34" y2="17.66" />
+                  <line x1="17.66" y1="6.34" x2="19.07" y2="4.93" />
+                </svg>
+              </span>
+              <span class="theme-switch-icon moon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"
+                  stroke-linejoin="round">
+                  <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                </svg>
+              </span>
+              <span class="theme-switch-thumb"></span>
+            </span>
+          </button>
         </div>
 
         <nav class="sidebar-nav">

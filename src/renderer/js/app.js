@@ -1,6 +1,7 @@
 const App = {
   user: null,
   currentPage: null,
+  theme: 'light',
   _unsubCluster: null,
   _unsubDatos: null,
   _refreshTimer: null,
@@ -15,6 +16,7 @@ const App = {
     this.appView = document.getElementById('app-view');
     this.mainContent = document.getElementById('main-content');
 
+    this.initTheme();
     this.setupNavigation();
     this.setupClusterListeners();
 
@@ -42,6 +44,91 @@ const App = {
     } else {
       this.showAuth('login');
     }
+  },
+
+  initTheme() {
+    let initial = document.documentElement.getAttribute('data-theme');
+    if (initial !== 'dark' && initial !== 'light') {
+      try {
+        const saved = localStorage.getItem('mercadito_theme');
+        if (saved === 'dark' || saved === 'light') {
+          initial = saved;
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          initial = 'dark';
+        } else {
+          initial = 'light';
+        }
+      } catch {
+        initial = 'light';
+      }
+    }
+    this.setTheme(initial, false);
+    this.bindThemeSwitches();
+  },
+
+  setTheme(theme, persist = true) {
+    const validTheme = theme === 'dark' ? 'dark' : 'light';
+    this.theme = validTheme;
+    document.documentElement.setAttribute('data-theme', validTheme);
+
+    if (persist) {
+      try {
+        localStorage.setItem('mercadito_theme', validTheme);
+      } catch { }
+    }
+
+    const isDark = validTheme === 'dark';
+    document.querySelectorAll('.theme-switch').forEach((btn) => {
+      btn.classList.toggle('is-dark', isDark);
+      btn.setAttribute('aria-checked', String(isDark));
+      btn.setAttribute('title', isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro');
+    });
+
+    window.dispatchEvent(new CustomEvent('themechange', { detail: { theme: validTheme } }));
+  },
+
+  toggleTheme() {
+    this.setTheme(this.theme === 'dark' ? 'light' : 'dark', true);
+  },
+
+  renderThemeSwitchHTML(id = 'theme-toggle-auth', extraClass = '') {
+    const isDark = this.theme === 'dark';
+    return `
+      <button type="button" class="theme-switch ${extraClass} ${isDark ? 'is-dark' : ''}" id="${id}"
+        role="switch" aria-checked="${isDark}"
+        title="${isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}"
+        aria-label="Alternar modo oscuro y claro">
+        <span class="theme-switch-track">
+          <span class="theme-switch-icon sun" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4" />
+              <line x1="12" y1="2" x2="12" y2="4" />
+              <line x1="12" y1="20" x2="12" y2="22" />
+              <line x1="4.93" y1="4.93" x2="6.34" y2="6.34" />
+              <line x1="17.66" y1="17.66" x2="19.07" y2="19.07" />
+              <line x1="2" y1="12" x2="4" y2="12" />
+              <line x1="20" y1="12" x2="22" y2="12" />
+              <line x1="4.93" y1="19.07" x2="6.34" y2="17.66" />
+              <line x1="17.66" y1="6.34" x2="19.07" y2="4.93" />
+            </svg>
+          </span>
+          <span class="theme-switch-icon moon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </span>
+          <span class="theme-switch-thumb"></span>
+        </span>
+      </button>
+    `;
+  },
+
+  bindThemeSwitches() {
+    document.querySelectorAll('.theme-switch').forEach((btn) => {
+      if (btn.dataset.themeBound === '1') return;
+      btn.dataset.themeBound = '1';
+      btn.addEventListener('click', () => this.toggleTheme());
+    });
   },
 
   isAdmin() {
@@ -147,11 +234,15 @@ const App = {
     this.appView.classList.add('hidden');
     this.authView.classList.remove('hidden');
 
+    const floatingSwitch = this.renderThemeSwitchHTML('theme-toggle-auth', 'theme-switch-floating');
+
     if (page === 'recuperar' && window.Pages.recuperar) {
-      this.authView.innerHTML = window.Pages.recuperar.render();
+      this.authView.innerHTML = floatingSwitch + window.Pages.recuperar.render();
+      this.bindThemeSwitches();
       window.Pages.recuperar.init();
     } else if (window.Pages.login) {
-      this.authView.innerHTML = window.Pages.login.render();
+      this.authView.innerHTML = floatingSwitch + window.Pages.login.render();
+      this.bindThemeSwitches();
       window.Pages.login.init();
     }
   },
@@ -173,6 +264,7 @@ const App = {
       roleEl.textContent = this.isAdmin() ? 'Administrador' : 'Empleado';
     }
 
+    this.bindThemeSwitches();
     this.applyRolePermissions();
     this.navigate('dashboard');
   },
