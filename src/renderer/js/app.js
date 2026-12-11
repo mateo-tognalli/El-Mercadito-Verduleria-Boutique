@@ -148,7 +148,6 @@ const App = {
       item.classList.toggle('hidden', restricted);
     });
 
-    // Ocultar encabezados de sección que queden sin ítems visibles
     document.querySelectorAll('.sidebar-nav-section').forEach((section) => {
       const items = Array.from(section.querySelectorAll('.sidebar-nav-item[data-page]'));
       if (items.length === 0) return;
@@ -193,7 +192,6 @@ const App = {
         const pageObj = this.currentPage ? window.Pages[this.currentPage] : null;
         if (!pageObj) return;
 
-        // nueva-venta e historial gestionan su propia suscripción en tiempo real
         if (this.currentPage === 'nueva-venta' || this.currentPage === 'historial') {
           return;
         }
@@ -345,32 +343,15 @@ const App = {
   },
 
   toLocalDateInput(dateObj = new Date()) {
-    const y = dateObj.getFullYear();
-    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-    const d = String(dateObj.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return obtenerFechaISO_AR(dateObj);
   },
 
   formatDate(dateStr) {
-    if (!dateStr) return '-';
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('es-AR', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    });
+    return formatearFechaAR(dateStr);
   },
 
   formatDateTime(dateStr) {
-    if (!dateStr) return '-';
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('es-AR', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    return formatearFechaHoraAR(dateStr);
   },
 
   paginationHTML(estado) {

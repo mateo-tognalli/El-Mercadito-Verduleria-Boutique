@@ -12,11 +12,14 @@ const BarcodeScanner = {
   _listening: false,
 
   // Tiempo máximo entre teclas para considerarlo un scan (ms)
-  MAX_INTER_KEY_DELAY: 80,
+  MAX_INTER_KEY_DELAY: 100,
   // Largo mínimo del código para considerarlo válido
   MIN_CODE_LENGTH: 3,
 
   start(callback) {
+    this._buffer = '';
+    this._lastKeyTime = 0;
+
     if (this._listening) {
       this._callback = callback;
       return;
@@ -36,6 +39,7 @@ const BarcodeScanner = {
     this._handler = null;
     this._callback = null;
     this._buffer = '';
+    this._lastKeyTime = 0;
   },
 
   _onKeyDown(e) {
@@ -45,12 +49,19 @@ const BarcodeScanner = {
       return;
     }
 
-    // Ignorar si el foco está en un input de texto (el usuario está escribiendo o el input lo maneja)
+    // Ignorar si el foco está en un campo de formulario (el input lo maneja directamente)
     const activeEl = document.activeElement;
-    const isTypingInInput = activeEl &&
-      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
+    const isTypingInInput = activeEl && (
+      activeEl.tagName === 'INPUT' ||
+      activeEl.tagName === 'TEXTAREA' ||
+      activeEl.tagName === 'SELECT' ||
+      activeEl.isContentEditable
+    );
 
-    if (isTypingInInput) return;
+    if (isTypingInInput) {
+      this._buffer = '';
+      return;
+    }
 
     const now = Date.now();
 

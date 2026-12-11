@@ -14,19 +14,16 @@ function formatearFechaAR(valor) {
 
     if (typeof valor === 'string') {
         const limpio = valor.trim();
-        // Formato YYYY-MM-DD (ej: input date o columna DATE de MySQL)
         if (/^\d{4}-\d{2}-\d{2}$/.test(limpio)) {
             const [anio, mes, dia] = limpio.split('-');
             return `${dia}/${mes}/${anio}`;
         }
-        // Formato YYYY-MM (ej: agrupación mensual en gráficos anuales)
         if (/^\d{4}-\d{2}$/.test(limpio)) {
             const [anio, mes] = limpio.split('-');
             return `${mes}/${anio}`;
         }
     }
 
-    // Si viene con hora (ej: DATETIME de MySQL o new Date())
     const fecha = valor instanceof Date ? valor : new Date(valor);
     if (isNaN(fecha.getTime())) return String(valor);
 
@@ -60,32 +57,18 @@ function formatearFechaHoraAR(valor) {
 }
 
 /**
- * Devuelve solo la hora argentina en 24 hs: '14:35'.
+ * Devuelve una fecha en Argentina con formato 'YYYY-MM-DD' (compatible con <input type="date">).
  */
-function formatearHoraAR(valor) {
-    if (!valor) return '-';
-    const fecha = valor instanceof Date ? valor : new Date(valor);
-    if (isNaN(fecha.getTime())) return String(valor);
+function obtenerFechaISO_AR(fechaBase = new Date()) {
+    const fecha = fechaBase instanceof Date ? fechaBase : new Date(fechaBase);
+    if (isNaN(fecha.getTime())) return '';
 
-    return new Intl.DateTimeFormat('es-AR', {
-        timeZone: ZONA_HORARIA_AR,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-    }).format(fecha);
-}
-
-/**
- * Devuelve la fecha actual en Argentina en formato 'YYYY-MM-DD'.
- * Útil para inicializar filtros sin que cambie al día siguiente después de las 21:00 hs.
- */
-function hoyFechaISO_AR(fechaBase = new Date()) {
     return new Intl.DateTimeFormat('en-CA', {
         timeZone: ZONA_HORARIA_AR,
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
-    }).format(fechaBase);
+    }).format(fecha);
 }
 
 /**

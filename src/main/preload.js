@@ -44,10 +44,11 @@ contextBridge.exposeInMainWorld('api', {
   productos: {
     listar: (filtros) => ipcRenderer.invoke('productos:listar', filtros),
     obtener: (id) => ipcRenderer.invoke('productos:obtener', id),
-    buscarCodigo: (codigo) => ipcRenderer.invoke('productos:buscar-codigo', codigo),
     crear: (data) => ipcRenderer.invoke('productos:crear', data),
     actualizar: (data) => ipcRenderer.invoke('productos:actualizar', data),
     eliminar: (id) => ipcRenderer.invoke('productos:eliminar', id),
+    importarArchivo: (opciones) => ipcRenderer.invoke('productos:importar-archivo', opciones),
+    exportarCatalogo: () => ipcRenderer.invoke('productos:exportar-catalogo'),
   },
 
   compras: {

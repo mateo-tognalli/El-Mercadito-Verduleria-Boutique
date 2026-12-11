@@ -1,12 +1,18 @@
 // ============================================================
 // src/renderer/js/pages/configuracion.js
-// Configuración de Usuarios/Roles, Terminal LAN, Negocio/ARCA, Clave Maestra y Backup
+// Configuración de Usuarios/Roles, Terminal LAN, Negocio/ARCA,
+// Importación/Exportación CSV/Excel, Clave Maestra y Backup
 // ============================================================
 
 window.Pages = window.Pages || {};
 
 window.Pages.configuracion = {
   usuariosList: [],
+  _unsubscribeCluster: null,
+
+  soloDigitos(valor, maxLen = 11) {
+    return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
+  },
 
   render() {
     if (!App.isAdmin()) {
@@ -34,7 +40,7 @@ window.Pages.configuracion = {
             </div>
             <div>
               <h1 class="page-title">Configuración</h1>
-              <p class="page-subtitle">Usuarios y Roles, Red Multi-Caja LAN, Facturación ARCA, Seguridad y Respaldos</p>
+              <p class="page-subtitle">Usuarios y Roles, Red Multi-Caja LAN, Facturación ARCA, Importación y Respaldos</p>
             </div>
           </div>
         </div>
@@ -80,12 +86,12 @@ window.Pages.configuracion = {
                 <p class="form-hint mb-2" id="cfg-cluster-info">Detectando estado de red...</p>
                 <div class="form-row">
                   <div class="form-group">
-                    <label class="form-label">Nombre de esta Caja</label>
-                    <input type="text" id="cfg-terminal-name" class="form-input" placeholder="CAJA-01">
+                    <label class="form-label">Nombre de esta Caja *</label>
+                    <input type="text" id="cfg-terminal-name" class="form-input" maxlength="40" placeholder="CAJA-01">
                   </div>
                   <div class="form-group">
                     <label class="form-label">Punto de Venta ARCA (Exclusivo de esta PC)</label>
-                    <input type="number" id="cfg-pto-vta" class="form-input" min="1" max="99999" placeholder="1">
+                    <input type="number" id="cfg-pto-vta" class="form-input no-spin" min="1" max="99999" step="1" inputmode="numeric" placeholder="1">
                   </div>
                 </div>
                 <button type="button" class="btn btn-primary" id="btn-save-terminal">Guardar Datos de Terminal</button>
@@ -101,11 +107,11 @@ window.Pages.configuracion = {
                 <div class="form-row">
                   <div class="form-group">
                     <label class="form-label">Nombre del Negocio</label>
-                    <input type="text" id="cfg-nombre" class="form-input" placeholder="El Mercadito">
+                    <input type="text" id="cfg-nombre" class="form-input" maxlength="120" placeholder="El Mercadito">
                   </div>
                   <div class="form-group">
-                    <label class="form-label">CUIT del Emisor (sin guiones)</label>
-                    <input type="text" id="cfg-cuit" class="form-input" maxlength="13" placeholder="20123456789">
+                    <label class="form-label">CUIT del Emisor (11 dígitos, sin guiones)</label>
+                    <input type="text" id="cfg-cuit" class="form-input" maxlength="11" inputmode="numeric" pattern="[0-9]*" placeholder="20123456789">
                   </div>
                 </div>
                 <div class="form-row">
@@ -126,7 +132,12 @@ window.Pages.configuracion = {
                 </div>
                 <div class="form-group">
                   <label class="form-label">Access Token AfipSDK (Opcional / Producción)</label>
-                  <input type="password" id="cfg-arca-token" class="form-input" placeholder="Pegar access_token si tu entorno ARCA lo requiere">
+                  <div class="d-flex gap-1">
+                    <input type="password" id="cfg-arca-token" class="form-input" placeholder="Pegar access_token si tu entorno ARCA lo requiere" autocomplete="off">
+                    <button type="button" class="btn btn-secondary" data-toggle-secret="cfg-arca-token" title="Mostrar / ocultar token">
+                      ${App.icons.eye}
+                    </button>
+                  </div>
                 </div>
                 <div class="d-flex gap-2 mb-2">
                   <button type="button" class="btn btn-secondary" id="btn-cargar-crt">📄 Cargar Certificado (.crt)</button>
@@ -138,6 +149,42 @@ window.Pages.configuracion = {
             </div>
           </div>
 
+          <!-- Importación / Exportación Masiva de Productos (Excel / CSV) -->
+          <div class="config-section">
+            <h3 class="config-section-title">📥 Importar y Exportar Catálogo de Productos (Excel / CSV)</h3>
+            <div class="card">
+              <div class="card-body">
+                <p class="form-hint mb-2">
+                  Exportá tus productos actuales de la base de datos a Excel/CSV para editar precios o stock masivamente, o importá una planilla <strong>.xlsx</strong> / <strong>.csv</strong>.
+                  Columnas: <code>codigo_barras</code>, <code>nombre</code> (obligatorio), <code>costo</code>, <code>precio_venta</code>, <code>alicuota_iva</code>, <code>stock</code>, <code>proveedor</code>.
+                </p>
+
+                <div class="form-group">
+                  <label class="form-label">Si el producto ya existe (por Código de Barras o Nombre exacto)</label>
+                  <select id="cfg-import-modo" class="form-select">
+                    <option value="upsert">Actualizar precios, stock y datos del producto existente</option>
+                    <option value="solo_nuevos">Omitir existentes (solo agregar productos nuevos)</option>
+                  </select>
+                </div>
+
+                <div class="d-flex gap-2" style="flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary" id="btn-importar-productos">
+                    📂 Seleccionar Archivo e Importar
+                  </button>
+                  <button type="button" class="btn btn-secondary" id="btn-exportar-catalogo">
+                    📤 Exportar Base de Datos (.xlsx / .csv)
+                  </button>
+                </div>
+
+                <div id="import-productos-result" class="hidden mt-2" style="padding:12px 14px; border-radius:10px; border:1px solid #cbd5e1; background:var(--bg);">
+                  <div class="font-bold" id="import-result-summary" style="margin-bottom:4px;"></div>
+                  <div class="text-muted" id="import-result-detail" style="font-size:12.5px;"></div>
+                  <ul id="import-result-errors" class="hidden" style="margin:8px 0 0 18px; font-size:12px; color:var(--danger, #dc2626); max-height:130px; overflow-y:auto;"></ul>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Seguridad y Recuperación -->
           <div class="config-section">
             <h3 class="config-section-title">🔐 Seguridad y Recuperación de Acceso</h3>
@@ -145,7 +192,12 @@ window.Pages.configuracion = {
               <div class="card-body">
                 <div class="form-group">
                   <label class="form-label">Clave Maestra de Recuperación (permite restablecer la cuenta Administrador sin internet)</label>
-                  <input type="password" id="cfg-clave-maestra" class="form-input" placeholder="Mínimo 6 caracteres (ej: CLAVE-LOCAL-2026)">
+                  <div class="d-flex gap-1">
+                    <input type="password" id="cfg-clave-maestra" class="form-input" placeholder="Mínimo 6 caracteres (ej: CLAVE-LOCAL-2026)" autocomplete="off">
+                    <button type="button" class="btn btn-secondary" data-toggle-secret="cfg-clave-maestra" title="Mostrar / ocultar clave">
+                      ${App.icons.eye}
+                    </button>
+                  </div>
                 </div>
                 <p class="form-hint mb-2" id="cfg-clave-maestra-status"></p>
                 <button type="button" class="btn btn-primary" id="btn-save-seguridad">Guardar Clave Maestra</button>
@@ -241,7 +293,7 @@ window.Pages.configuracion = {
         `;
       }).join('');
     } catch (e) {
-      Toast.error('Error al cargar usuarios: ' + e.message);
+      Toast.error('Error al cargar usuarios: ' + Toast.cleanMessage(e));
     }
   },
 
@@ -259,12 +311,12 @@ window.Pages.configuracion = {
       body: `
         <div class="form-group">
           <label class="form-label">Nombre Completo *</label>
-          <input type="text" id="usr-nombre" class="form-input" value="${App.escapeHtml(data.nombre_completo)}" placeholder="Ej: Juan Pérez">
+          <input type="text" id="usr-nombre" class="form-input" maxlength="100" value="${App.escapeHtml(data.nombre_completo)}" placeholder="Ej: Juan Pérez">
         </div>
         <div class="form-row" style="align-items:end;">
           <div class="form-group">
             <label class="form-label">Usuario de Ingreso *</label>
-            <input type="text" id="usr-username" class="form-input" value="${App.escapeHtml(data.username)}" placeholder="Ej: caja1" autocomplete="off">
+            <input type="text" id="usr-username" class="form-input" maxlength="50" value="${App.escapeHtml(data.username)}" placeholder="Ej: caja1" autocomplete="off">
           </div>
           <div class="form-group">
             <label class="form-label">Rol *</label>
@@ -292,7 +344,7 @@ window.Pages.configuracion = {
       onSave: async () => {
         const payload = {
           nombre_completo: document.getElementById('usr-nombre').value.trim(),
-          username: document.getElementById('usr-username').value.trim().toLowerCase(),
+          username: document.getElementById('usr-username').value.replace(/\s+/g, '').trim().toLowerCase(),
           rol: document.getElementById('usr-rol').value,
           password: document.getElementById('usr-password').value,
           activo: Number(document.getElementById('usr-activo').value) === 1,
@@ -304,6 +356,10 @@ window.Pages.configuracion = {
         }
         if (!existing && payload.password.length < 4) {
           Toast.warning('Ingresá una contraseña de al menos 4 caracteres.');
+          return;
+        }
+        if (existing && payload.password && payload.password.length < 4) {
+          Toast.warning('La nueva contraseña debe tener al menos 4 caracteres.');
           return;
         }
 
@@ -319,7 +375,7 @@ window.Pages.configuracion = {
           Modal.close();
           await this.loadUsuarios();
         } catch (err) {
-          Toast.error(err.message);
+          Toast.error(Toast.cleanMessage(err));
           Modal.setLoading(false);
         }
       },
@@ -334,13 +390,16 @@ window.Pages.configuracion = {
       await this.loadUsuarios();
       const { config, terminal } = await window.api.config.obtenerTodas();
 
-      document.getElementById('cfg-cluster-info').textContent =
+      const clusterEl = document.getElementById('cfg-cluster-info');
+      if (!clusterEl) return;
+
+      clusterEl.textContent =
         `Rol actual: ${terminal.role} | IP Local: ${terminal.localIp} | Servidor Activo: ${terminal.masterTerminal} (${terminal.masterIp})`;
       document.getElementById('cfg-terminal-name').value = terminal.terminalName || '';
       document.getElementById('cfg-pto-vta').value = terminal.ptoVtaArca || 1;
 
       document.getElementById('cfg-nombre').value = config.nombre_negocio || '';
-      document.getElementById('cfg-cuit').value = config.negocio_cuit || '';
+      document.getElementById('cfg-cuit').value = this.soloDigitos(config.negocio_cuit, 11);
       document.getElementById('cfg-condicion-iva').value = config.arca_condicion_iva || 'monotributo';
       document.getElementById('cfg-arca-entorno').value = config.arca_entorno || 'homologacion';
       document.getElementById('cfg-arca-token').value = config.arca_access_token || '';
@@ -358,7 +417,7 @@ window.Pages.configuracion = {
 
       document.getElementById('cfg-ruta-backup').value = config.ruta_backup || '';
     } catch (e) {
-      Toast.error('Error al cargar configuración: ' + e.message);
+      Toast.error('Error al cargar configuración: ' + Toast.cleanMessage(e));
     }
   },
 
@@ -366,6 +425,39 @@ window.Pages.configuracion = {
     if (!App.isAdmin()) return;
 
     await this.loadData();
+
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+    if (window.api?.cluster?.onDatosActualizados) {
+      this._unsubscribeCluster = window.api.cluster.onDatosActualizados((entity) => {
+        if (entity === 'usuarios' || entity === 'all') {
+          this.loadUsuarios();
+        }
+      });
+    }
+
+    const cuitInput = document.getElementById('cfg-cuit');
+    cuitInput?.addEventListener('input', () => {
+      const limpio = this.soloDigitos(cuitInput.value, 11);
+      if (cuitInput.value !== limpio) cuitInput.value = limpio;
+    });
+
+    const ptoVtaInput = document.getElementById('cfg-pto-vta');
+    ptoVtaInput?.addEventListener('keydown', (e) => {
+      if (['-', '+', '.', ',', 'e', 'E'].includes(e.key)) {
+        e.preventDefault();
+      }
+    });
+
+    document.querySelectorAll('button[data-toggle-secret]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = document.getElementById(btn.dataset.toggleSecret);
+        if (!target) return;
+        target.type = target.type === 'password' ? 'text' : 'password';
+      });
+    });
 
     document.getElementById('btn-nuevo-usuario')?.addEventListener('click', () => {
       this.openUsuarioForm();
@@ -387,7 +479,7 @@ window.Pages.configuracion = {
               Toast.success('Usuario eliminado.');
               await this.loadUsuarios();
             } catch (err) {
-              Toast.error(err.message);
+              Toast.error(Toast.cleanMessage(err));
             }
           },
           'Eliminar'
@@ -395,24 +487,51 @@ window.Pages.configuracion = {
       }
     });
 
-    document.getElementById('btn-save-terminal').addEventListener('click', async () => {
+    const btnSaveTerminal = document.getElementById('btn-save-terminal');
+    btnSaveTerminal?.addEventListener('click', async () => {
+      const terminalName = document.getElementById('cfg-terminal-name').value.trim();
+      const ptoVta = parseInt(document.getElementById('cfg-pto-vta').value, 10);
+
+      if (!terminalName) {
+        Toast.warning('Ingresá un nombre para identificar esta caja.');
+        document.getElementById('cfg-terminal-name')?.focus();
+        return;
+      }
+      if (!Number.isInteger(ptoVta) || ptoVta < 1 || ptoVta > 99999) {
+        Toast.warning('El Punto de Venta ARCA debe ser un número entero entre 1 y 99999.');
+        document.getElementById('cfg-pto-vta')?.focus();
+        return;
+      }
+
+      btnSaveTerminal.disabled = true;
       try {
         const res = await window.api.config.guardarTerminal({
-          terminalName: document.getElementById('cfg-terminal-name').value,
-          ptoVtaArca: document.getElementById('cfg-pto-vta').value,
+          terminalName,
+          ptoVtaArca: ptoVta,
         });
         Toast.success('Datos de esta terminal guardados.');
         await this.loadData();
-        const badge = document.getElementById('cluster-status-badge');
-        if (badge && res.terminal) {
-          badge.textContent = `🟢 ${res.terminal.terminalName} · ${res.terminal.role === 'MASTER' ? 'SERVIDOR PRINCIPAL' : 'CAJA'}`;
+        if (res.terminal) {
+          if (typeof App.updateClusterBadge === 'function') {
+            App.updateClusterBadge(res.terminal);
+          } else {
+            const badge = document.getElementById('cluster-status-badge');
+            if (badge) {
+              const rolLabel = res.terminal.role === 'MASTER'
+                ? 'SERVIDOR PRINCIPAL'
+                : `CAJA → ${res.terminal.masterTerminal || 'MASTER'}`;
+              badge.textContent = `🟢 ${res.terminal.terminalName} · ${rolLabel}`;
+            }
+          }
         }
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
+      } finally {
+        btnSaveTerminal.disabled = false;
       }
     });
 
-    document.getElementById('btn-cargar-crt').addEventListener('click', async () => {
+    document.getElementById('btn-cargar-crt')?.addEventListener('click', async () => {
       try {
         const res = await window.api.config.cargarCertificadoArca('crt');
         if (res.ok) {
@@ -420,11 +539,11 @@ window.Pages.configuracion = {
           await this.loadData();
         }
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
       }
     });
 
-    document.getElementById('btn-cargar-key').addEventListener('click', async () => {
+    document.getElementById('btn-cargar-key')?.addEventListener('click', async () => {
       try {
         const res = await window.api.config.cargarCertificadoArca('key');
         if (res.ok) {
@@ -432,24 +551,28 @@ window.Pages.configuracion = {
           await this.loadData();
         }
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
       }
     });
 
-    document.getElementById('btn-save-negocio').addEventListener('click', async () => {
+    const btnSaveNegocio = document.getElementById('btn-save-negocio');
+    btnSaveNegocio?.addEventListener('click', async () => {
+      const cuitLimpio = this.soloDigitos(document.getElementById('cfg-cuit').value, 11);
+      const entorno = document.getElementById('cfg-arca-entorno').value;
+
+      if (cuitLimpio && cuitLimpio.length !== 11) {
+        Toast.warning('El CUIT del emisor debe tener exactamente 11 dígitos.');
+        cuitInput?.focus();
+        return;
+      }
+      if (entorno === 'produccion' && cuitLimpio.length !== 11) {
+        Toast.warning('Para usar ARCA en Producción debés ingresar un CUIT válido de 11 dígitos.');
+        cuitInput?.focus();
+        return;
+      }
+
+      btnSaveNegocio.disabled = true;
       try {
-        const cuitLimpio = document.getElementById('cfg-cuit').value.replace(/\D/g, '');
-        const entorno = document.getElementById('cfg-arca-entorno').value;
-
-        if (cuitLimpio && cuitLimpio.length !== 11) {
-          Toast.warning('El CUIT del emisor debe tener exactamente 11 dígitos.');
-          return;
-        }
-        if (entorno === 'produccion' && cuitLimpio.length !== 11) {
-          Toast.warning('Para usar ARCA en Producción debés ingresar un CUIT válido de 11 dígitos.');
-          return;
-        }
-
         await window.api.config.guardar({
           nombre_negocio: document.getElementById('cfg-nombre').value.trim(),
           negocio_cuit: cuitLimpio,
@@ -460,54 +583,129 @@ window.Pages.configuracion = {
         Toast.success('Datos del negocio y ARCA guardados.');
         await this.loadData();
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
+      } finally {
+        btnSaveNegocio.disabled = false;
       }
     });
 
-    const guardarClaveMaestra = async () => {
+    const btnImportar = document.getElementById('btn-importar-productos');
+    btnImportar?.addEventListener('click', async () => {
+      const modo = document.getElementById('cfg-import-modo')?.value || 'upsert';
+      const originalHTML = btnImportar.innerHTML;
+      btnImportar.disabled = true;
+      btnImportar.innerHTML = '<span class="loading-spinner"></span> Importando...';
+
       try {
-        const clave = document.getElementById('cfg-clave-maestra').value.trim();
-        if (clave.length < 6) {
-          Toast.warning('La clave maestra debe tener al menos 6 caracteres.');
-          return;
+        const res = await window.api.productos.importarArchivo({ modo });
+        if (!res || res.canceled) return;
+
+        const box = document.getElementById('import-productos-result');
+        const summaryEl = document.getElementById('import-result-summary');
+        const detailEl = document.getElementById('import-result-detail');
+        const errorsEl = document.getElementById('import-result-errors');
+
+        if (box && summaryEl && detailEl && errorsEl) {
+          box.classList.remove('hidden');
+          summaryEl.textContent = `✅ Importación finalizada: ${res.archivo || 'Archivo procesado'}`;
+          detailEl.textContent = `Nuevos creados: ${res.creados || 0} • Actualizados: ${res.actualizados || 0} • Omitidos: ${res.omitidos || 0}`;
+
+          const errores = Array.isArray(res.errores) ? res.errores : [];
+          if (errores.length > 0) {
+            errorsEl.innerHTML = errores
+              .slice(0, 50)
+              .map((errText) => `<li>${App.escapeHtml(errText)}</li>`)
+              .join('');
+            errorsEl.classList.remove('hidden');
+          } else {
+            errorsEl.innerHTML = '';
+            errorsEl.classList.add('hidden');
+          }
         }
+
+        Toast.success(`Importación lista (${res.creados || 0} creados, ${res.actualizados || 0} actualizados).`);
+      } catch (e) {
+        Toast.error('Error al importar archivo: ' + Toast.cleanMessage(e));
+      } finally {
+        btnImportar.disabled = false;
+        btnImportar.innerHTML = originalHTML;
+      }
+    });
+
+    const btnExportar = document.getElementById('btn-exportar-catalogo');
+    btnExportar?.addEventListener('click', async () => {
+      const originalHTML = btnExportar.innerHTML;
+      btnExportar.disabled = true;
+      btnExportar.innerHTML = '<span class="loading-spinner"></span> Exportando...';
+      try {
+        const res = await window.api.productos.exportarCatalogo();
+        if (res?.ok) {
+          const msg = res.total > 0
+            ? `Se exportaron ${res.total} productos desde tu base de datos.`
+            : 'Se exportó la planilla vacía con los encabezados.';
+          Toast.success(msg);
+        }
+      } catch (e) {
+        Toast.error(Toast.cleanMessage(e));
+      } finally {
+        btnExportar.disabled = false;
+        btnExportar.innerHTML = originalHTML;
+      }
+    });
+
+    const btnSaveSeguridad = document.getElementById('btn-save-seguridad');
+    const guardarClaveMaestra = async () => {
+      const clave = document.getElementById('cfg-clave-maestra').value.trim();
+      if (clave.length < 6) {
+        Toast.warning('La clave maestra debe tener al menos 6 caracteres.');
+        document.getElementById('cfg-clave-maestra')?.focus();
+        return;
+      }
+      if (btnSaveSeguridad) btnSaveSeguridad.disabled = true;
+      try {
         await window.api.config.actualizar('clave_maestra_recuperacion', clave);
         Toast.success('Clave maestra de recuperación guardada.');
         await this.loadData();
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
+      } finally {
+        if (btnSaveSeguridad) btnSaveSeguridad.disabled = false;
       }
     };
 
-    document.getElementById('btn-save-seguridad').addEventListener('click', guardarClaveMaestra);
-    document.getElementById('cfg-clave-maestra').addEventListener('keydown', (e) => {
+    btnSaveSeguridad?.addEventListener('click', guardarClaveMaestra);
+    document.getElementById('cfg-clave-maestra')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         guardarClaveMaestra();
       }
     });
 
-    document.getElementById('btn-elegir-carpeta').addEventListener('click', async () => {
+    document.getElementById('btn-elegir-carpeta')?.addEventListener('click', async () => {
       try {
         const res = await window.api.config.seleccionarCarpeta();
         if (res.ok) {
           document.getElementById('cfg-ruta-backup').value = res.folderPath;
         }
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
       }
     });
 
-    document.getElementById('btn-save-ruta').addEventListener('click', async () => {
+    const btnSaveRuta = document.getElementById('btn-save-ruta');
+    btnSaveRuta?.addEventListener('click', async () => {
+      btnSaveRuta.disabled = true;
       try {
         await window.api.config.actualizar('ruta_backup', document.getElementById('cfg-ruta-backup').value.trim());
         Toast.success('Ruta de backup guardada.');
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
+      } finally {
+        btnSaveRuta.disabled = false;
       }
     });
 
-    document.getElementById('btn-hacer-backup').addEventListener('click', async () => {
+    document.getElementById('btn-hacer-backup')?.addEventListener('click', async () => {
       const btn = document.getElementById('btn-hacer-backup');
       btn.disabled = true;
       btn.innerHTML = '<span class="loading-spinner"></span> Generando...';
@@ -519,11 +717,18 @@ window.Pages.configuracion = {
         document.getElementById('backup-result-info').textContent = `Tamaño: ${result.tamano} • ${result.fecha}`;
         Toast.success(result.message);
       } catch (e) {
-        Toast.error(e.message);
+        Toast.error(Toast.cleanMessage(e));
       } finally {
         btn.disabled = false;
         btn.innerHTML = `${App.icons.download} Backup`;
       }
     });
+  },
+
+  destroy() {
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
   },
 };

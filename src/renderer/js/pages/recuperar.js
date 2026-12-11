@@ -6,13 +6,6 @@
 window.Pages = window.Pages || {};
 
 window.Pages.recuperar = {
-  _cleanError(err) {
-    return String(err?.message || 'Ocurrió un error al restablecer la contraseña.')
-      .replace(/^Error invoking remote method '[^']+':\s*/i, '')
-      .replace(/^Error:\s*/i, '')
-      .trim();
-  },
-
   render() {
     return `
       <div class="login-container">
@@ -96,7 +89,7 @@ window.Pages.recuperar = {
         Toast.success('¡Contraseña restablecida! Ya podés iniciar sesión.');
         App.showAuth('login');
       } catch (err) {
-        errorDiv.textContent = this._cleanError(err);
+        errorDiv.textContent = Toast.cleanMessage(err) || 'Ocurrió un error al restablecer la contraseña.';
         errorDiv.style.display = 'block';
         masterBtn.disabled = false;
         masterBtn.textContent = 'Restablecer Contraseña';

@@ -40,63 +40,44 @@ function isRangoAnual(fechaDesde, fechaHasta) {
   return diffDias > 62;
 }
 
+async function obtenerIngresosAgrupados(whereFechaSql) {
+  const [rows] = await query(`
+    SELECT
+      CASE WHEN LOWER(metodo_pago) = 'efectivo' THEN 'Efectivo' ELSE 'Transferencia' END AS grupo,
+      COUNT(*) AS cantidad_ventas,
+      COALESCE(SUM(total), 0) AS total
+    FROM ventas
+    WHERE ${whereFechaSql}
+    GROUP BY grupo
+  `);
+
+  const res = {
+    Efectivo: { total: 0, cantidad_ventas: 0 },
+    Transferencia: { total: 0, cantidad_ventas: 0 },
+    total_general: 0,
+  };
+
+  for (const r of rows) {
+    res[r.grupo] = {
+      total: Number(r.total) || 0,
+      cantidad_ventas: Number(r.cantidad_ventas) || 0,
+    };
+    res.total_general += Number(r.total) || 0;
+  }
+
+  return res;
+}
+
 function registerReportesHandlers() {
   // ── Handlers usados por el Dashboard ──────────────────────────
   ipcMain.handle('reportes:ingresos-dia', async () => {
-    const [rows] = await query(`
-      SELECT
-        CASE WHEN LOWER(metodo_pago) = 'efectivo' THEN 'Efectivo' ELSE 'Transferencia' END AS grupo,
-        COUNT(*) AS cantidad_ventas,
-        COALESCE(SUM(total), 0) AS total
-      FROM ventas
-      WHERE fecha >= CURDATE() AND fecha < CURDATE() + INTERVAL 1 DAY
-      GROUP BY grupo
-    `);
-
-    const res = {
-      Efectivo: { total: 0, cantidad_ventas: 0 },
-      Transferencia: { total: 0, cantidad_ventas: 0 },
-      total_general: 0,
-    };
-
-    for (const r of rows) {
-      res[r.grupo] = {
-        total: Number(r.total) || 0,
-        cantidad_ventas: Number(r.cantidad_ventas) || 0,
-      };
-      res.total_general += Number(r.total) || 0;
-    }
-
-    return res;
+    return obtenerIngresosAgrupados('fecha >= CURDATE() AND fecha < CURDATE() + INTERVAL 1 DAY');
   });
 
   ipcMain.handle('reportes:ingresos-mes', async () => {
-    const [rows] = await query(`
-      SELECT
-        CASE WHEN LOWER(metodo_pago) = 'efectivo' THEN 'Efectivo' ELSE 'Transferencia' END AS grupo,
-        COUNT(*) AS cantidad_ventas,
-        COALESCE(SUM(total), 0) AS total
-      FROM ventas
-      WHERE fecha >= DATE_FORMAT(CURDATE(), '%Y-%m-01')
-        AND fecha < DATE_FORMAT(CURDATE() + INTERVAL 1 MONTH, '%Y-%m-01')
-      GROUP BY grupo
-    `);
-
-    const res = {
-      Efectivo: { total: 0, cantidad_ventas: 0 },
-      Transferencia: { total: 0, cantidad_ventas: 0 },
-      total_general: 0,
-    };
-
-    for (const r of rows) {
-      res[r.grupo] = {
-        total: Number(r.total) || 0,
-        cantidad_ventas: Number(r.cantidad_ventas) || 0,
-      };
-      res.total_general += Number(r.total) || 0;
-    }
-
-    return res;
+    return obtenerIngresosAgrupados(
+      "fecha >= DATE_FORMAT(CURDATE(), '%Y-%m-01') AND fecha < DATE_FORMAT(CURDATE() + INTERVAL 1 MONTH, '%Y-%m-01')"
+    );
   });
 
   ipcMain.handle('reportes:top-productos', async () => {
@@ -374,7 +355,7 @@ function registerReportesHandlers() {
 
       const row = sheet.addRow({
         id: v.id,
-        fecha: new Date(v.fecha).toLocaleString('es-AR'),
+        fecha: new Date(v.fecha).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' }),
         terminal_id: v.terminal_id || 'SIN ASIGNAR',
         cliente_nombre: v.cliente_nombre || 'Consumidor Final',
         cliente_doc_nro: v.cliente_doc_nro || '0',

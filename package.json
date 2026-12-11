@@ -5,7 +5,6 @@
   "main": "src/main/main.js",
   "scripts": {
     "start": "electron .",
-    "seed": "node database/seed.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --win"
   },

@@ -1,6 +1,7 @@
 // ============================================================
 // src/renderer/js/pages/productos.js
-// CRUD de Productos con barcode scanner, generador EAN-13 y validaciones
+// CRUD de Productos con barcode scanner, generador EAN-13,
+// validaciones y paginación avanzada
 // ============================================================
 
 window.Pages = window.Pages || {};
@@ -9,8 +10,10 @@ window.Pages.productos = {
   proveedoresList: [],
   filtros: {},
   pagina: 1,
-  limite: 50,
+  limite: 10,
+  _requestSeq: 0,
   _searchTimeout: null,
+  _unsubscribeCluster: null,
 
   normalizarNombreProducto(valor) {
     const limpio = String(valor || '').replace(/\s+/g, ' ').trim();
@@ -101,8 +104,10 @@ window.Pages.productos = {
     for (let intento = 0; intento < 8; intento++) {
       const candidato = this.generarCodigoEAN13Interno();
       try {
-        const existente = await window.api.productos.buscarCodigo(candidato);
-        if (!existente) return candidato;
+        const res = await window.api.productos.listar({ busqueda: candidato, limite: 10 });
+        const lista = res?.items || res || [];
+        const existe = lista.some((p) => (p.codigo_barras || '').trim() === candidato);
+        if (!existe) return candidato;
       } catch {
         return candidato;
       }
@@ -179,28 +184,50 @@ window.Pages.productos = {
     `;
   },
 
-  async init() {
-    const isAdmin = App.isAdmin();
-    this.filtros = {};
-    this.pagina = 1;
-
+  async loadProveedores() {
     try {
       const provRes = await window.api.proveedores.listar({});
       this.proveedoresList = provRes.items || provRes || [];
     } catch {
       this.proveedoresList = [];
     }
+  },
 
+  async init() {
+    const isAdmin = App.isAdmin();
+    this.filtros = {};
+    this.pagina = 1;
+    this.limite = 10;
+
+    await this.loadProveedores();
     await this.loadData();
+
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+    if (window.api?.cluster?.onDatosActualizados) {
+      this._unsubscribeCluster = window.api.cluster.onDatosActualizados((entity) => {
+        if (entity === 'proveedores' || entity === 'all') {
+          this.loadProveedores();
+        }
+        if (['productos', 'compras', 'ventas', 'all'].includes(entity)) {
+          this.loadData(null, false);
+        }
+      });
+    }
 
     const searchInput = document.getElementById('search-productos');
     searchInput.addEventListener('input', (e) => {
       clearTimeout(this._searchTimeout);
-      this._searchTimeout = setTimeout(() => this.loadData({ ...this.filtros, busqueda: e.target.value }, true), 300);
+      this._searchTimeout = setTimeout(() => {
+        this.loadData({ ...this.filtros, busqueda: e.target.value }, true);
+      }, 300);
     });
 
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.start((code) => {
+        if (document.querySelector('.modal-overlay.visible')) return;
         searchInput.value = code;
         this.loadData({ ...this.filtros, busqueda: code }, true);
       });
@@ -236,15 +263,141 @@ window.Pages.productos = {
 
   destroy() {
     clearTimeout(this._searchTimeout);
+    this._requestSeq += 1;
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.stop();
     }
+  },
+
+  renderPagination(resultado) {
+    const container = document.getElementById('productos-pagination');
+    if (!container) return;
+
+    const totalRegistros = Math.max(0, Number(resultado.total) || 0);
+    const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+    const paginaActual = Math.min(Math.max(1, Number(resultado.pagina) || this.pagina), totalPaginas);
+
+    const esPrimera = paginaActual <= 1;
+    const esUltima = paginaActual >= totalPaginas;
+
+    container.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:9px 14px; border-top:1px solid #cbd5e1;">
+        <label for="productos-page-size" style="font-size:13px; font-weight:600; color:var(--text-secondary); white-space:nowrap;">
+          N° de páginas
+        </label>
+        <select id="productos-page-size" class="form-select"
+                style="width:auto; min-width:66px; height:32px; padding:0 8px; font-size:13px;">
+          ${[10, 15, 20, 25, 30, 50]
+        .map((n) => `<option value="${n}" ${n === this.limite ? 'selected' : ''}>${n}</option>`)
+        .join('')}
+        </select>
+
+        <button type="button" class="btn btn-secondary btn-sm" id="prod-pag-btn-primera" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          « Primera
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="prod-pag-btn-anterior" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Anterior
+        </button>
+
+        <span style="font-size:13px; padding:0 6px; white-space:nowrap;">
+          Página <strong>${paginaActual}</strong> de <strong>${totalPaginas}</strong>
+          <span class="text-muted" style="font-size:12px;">(${totalRegistros} productos)</span>
+        </span>
+
+        <input type="number" id="prod-pag-ir-input" class="form-input no-spin" min="1" max="${totalPaginas}"
+               placeholder="Pág." ${totalPaginas <= 1 ? 'disabled' : ''}
+               style="width:68px; height:32px; padding:0 8px; font-size:13px; text-align:center;">
+
+        <button type="button" class="btn btn-secondary btn-sm" id="prod-pag-btn-siguiente" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Siguiente
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="prod-pag-btn-ultima" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          Última »
+        </button>
+      </div>
+    `;
+
+    document.getElementById('productos-page-size')?.addEventListener('change', (e) => {
+      this.limite = Number(e.target.value) || 10;
+      this.loadData(null, true);
+    });
+
+    document.getElementById('prod-pag-btn-primera')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina = 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('prod-pag-btn-anterior')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina -= 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('prod-pag-btn-siguiente')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina += 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('prod-pag-btn-ultima')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina = totalPaginas;
+        this.loadData();
+      }
+    });
+
+    const pageInput = document.getElementById('prod-pag-ir-input');
+    let ultimoInvalido = null;
+    const irAPagina = () => {
+      if (!pageInput || !pageInput.value.trim()) return;
+      const num = parseInt(pageInput.value, 10);
+      if (!Number.isFinite(num) || num < 1 || num > totalPaginas) {
+        if (ultimoInvalido !== pageInput.value) {
+          ultimoInvalido = pageInput.value;
+          Toast.warning(`Ingresá un número de página entre 1 y ${totalPaginas}.`);
+        }
+        return;
+      }
+      ultimoInvalido = null;
+      if (num !== this.pagina) {
+        this.pagina = num;
+        this.loadData();
+      }
+    };
+
+    pageInput?.addEventListener('input', () => {
+      ultimoInvalido = null;
+    });
+    pageInput?.addEventListener('keydown', (e) => {
+      if (['-', '+', '.', ',', 'e', 'E'].includes(e.key)) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        irAPagina();
+      }
+    });
+    pageInput?.addEventListener('change', irAPagina);
   },
 
   async loadData(filtros = null, resetPagina = false) {
     if (filtros !== null) this.filtros = filtros;
     if (resetPagina) this.pagina = 1;
 
+    const reqId = ++this._requestSeq;
     const isAdmin = App.isAdmin();
     const colCount = isAdmin ? 7 : 5;
 
@@ -254,25 +407,26 @@ window.Pages.productos = {
         pagina: this.pagina,
         limite: this.limite,
       });
-      const productos = resultado.items;
+      if (reqId !== this._requestSeq) return;
+
+      const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+      if (this.pagina > totalPaginas) {
+        this.pagina = totalPaginas;
+        return this.loadData(null, false);
+      }
+
+      const productos = resultado.items || [];
       const tbody = document.getElementById('productos-tbody');
-      const pagEl = document.getElementById('productos-pagination');
       if (!tbody) return;
 
-      if (pagEl) {
-        pagEl.innerHTML = App.paginationHTML(resultado);
-        App.bindPagination('productos-pagination', (accion) => {
-          this.pagina += accion === 'next' ? 1 : -1;
-          this.loadData();
-        });
-      }
+      this.renderPagination(resultado);
 
       if (productos.length === 0) {
         tbody.innerHTML = `<tr><td colspan="${colCount}" class="table-empty"><p>No se encontraron productos</p></td></tr>`;
         return;
       }
 
-      tbody.innerHTML = productos.map(p => {
+      tbody.innerHTML = productos.map((p) => {
         const stock = parseFloat(p.stock) || 0;
         const stockMin = parseFloat(p.stock_minimo) || 0;
         const nombreFormateado = this.normalizarNombreProducto(p.nombre);
@@ -317,7 +471,9 @@ window.Pages.productos = {
         `;
       }).join('');
     } catch (error) {
-      Toast.error('Error al cargar productos: ' + error.message);
+      if (reqId === this._requestSeq) {
+        Toast.error('Error al cargar productos: ' + Toast.cleanMessage(error));
+      }
     }
   },
 
@@ -336,13 +492,13 @@ window.Pages.productos = {
       try {
         data = await window.api.productos.obtener(id);
       } catch (error) {
-        Toast.error('Error al cargar producto: ' + error.message);
+        Toast.error('Error al cargar producto: ' + Toast.cleanMessage(error));
         return;
       }
     }
 
     const nombreInicial = this.normalizarNombreProducto(data.nombre || '');
-    const proveedorOptions = this.proveedoresList.map(p =>
+    const proveedorOptions = this.proveedoresList.map((p) =>
       `<option value="${p.id}" ${p.id == data.proveedor_id ? 'selected' : ''}>${App.escapeHtml(p.razon_social)}</option>`
     ).join('');
 
@@ -390,11 +546,11 @@ window.Pages.productos = {
         <div class="form-row-3">
           <div class="form-group">
             <label class="form-label">Costo</label>
-            <input type="number" id="form-costo" class="form-input" value="${data.costo ?? ''}" placeholder="0.00" step="0.01" min="0" max="999999999.99" inputmode="decimal">
+            <input type="number" id="form-costo" class="form-input no-spin" value="${data.costo ?? ''}" placeholder="0.00" step="0.01" min="0" max="999999999.99" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Precio Venta (Final)</label>
-            <input type="number" id="form-precio" class="form-input" value="${data.precio_venta ?? ''}" placeholder="0.00" step="0.01" min="0" max="999999999.99" inputmode="decimal">
+            <input type="number" id="form-precio" class="form-input no-spin" value="${data.precio_venta ?? ''}" placeholder="0.00" step="0.01" min="0" max="999999999.99" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Alícuota IVA</label>
@@ -412,11 +568,11 @@ window.Pages.productos = {
         <div class="form-row">
           <div class="form-group">
             <label class="form-label">Stock Actual (unidades o kg)</label>
-            <input type="number" id="form-stock" class="form-input" value="${stockDecimal}" placeholder="0" step="any" min="0" max="9999999.999" inputmode="decimal">
+            <input type="number" id="form-stock" class="form-input no-spin" value="${stockDecimal}" placeholder="0" step="any" min="0" max="9999999.999" inputmode="decimal">
           </div>
           <div class="form-group">
             <label class="form-label">Stock Mínimo (alerta)</label>
-            <input type="number" id="form-stock-min" class="form-input" value="${stockMinDecimal}" placeholder="5" step="any" min="0" max="9999999.999" inputmode="decimal">
+            <input type="number" id="form-stock-min" class="form-input no-spin" value="${stockMinDecimal}" placeholder="5" step="any" min="0" max="9999999.999" inputmode="decimal">
           </div>
         </div>
       `,
@@ -518,7 +674,7 @@ window.Pages.productos = {
           Modal.close();
           this.loadData();
         } catch (error) {
-          Toast.error(error.message);
+          Toast.error(Toast.cleanMessage(error));
           Modal.setLoading(false);
         }
       },
@@ -588,7 +744,7 @@ window.Pages.productos = {
           Toast.success('Producto eliminado.');
           this.loadData();
         } catch (error) {
-          Toast.error(error.message);
+          Toast.error(Toast.cleanMessage(error));
         }
       },
       'Eliminar'

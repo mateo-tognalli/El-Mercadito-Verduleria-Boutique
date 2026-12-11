@@ -85,10 +85,10 @@ window.Pages.compras = {
                   </select>
                 </div>
                 <div class="form-group" style="margin-bottom:0;">
-                  <input type="number" id="compra-cantidad" class="form-input" placeholder="Cantidad" min="0.001" step="any" inputmode="decimal">
+                  <input type="number" id="compra-cantidad" class="form-input no-spin" placeholder="Cantidad" min="0.001" step="any" inputmode="decimal">
                 </div>
                 <div class="form-group" style="margin-bottom:0; display:flex; gap:8px;">
-                  <input type="number" id="compra-costo" class="form-input" placeholder="Costo unit." min="0" step="0.01" inputmode="decimal">
+                  <input type="number" id="compra-costo" class="form-input no-spin" placeholder="Costo unit." min="0" step="0.01" inputmode="decimal">
                   <button type="button" class="btn btn-primary" id="btn-agregar-item" title="Agregar a la lista" style="flex-shrink:0;">
                     ${App.icons.plus}
                   </button>
@@ -173,7 +173,6 @@ window.Pages.compras = {
 
     await this.loadData();
 
-    // Escaneo directo con lector de código de barras en Compras
     if (typeof BarcodeScanner !== 'undefined') {
       BarcodeScanner.start((code) => {
         const prod = this.buscarProductoPorCodigo(code);
@@ -191,7 +190,6 @@ window.Pages.compras = {
       });
     }
 
-    // Auto-fill costo al seleccionar producto
     document.getElementById('compra-producto').addEventListener('change', (e) => {
       const opt = e.target.selectedOptions[0];
       if (opt && opt.dataset.costo) {
@@ -200,7 +198,6 @@ window.Pages.compras = {
       document.getElementById('compra-cantidad')?.focus();
     });
 
-    // Atajo Enter y bloqueo de signos negativos en cantidad o costo
     ['compra-cantidad', 'compra-costo'].forEach((inputId) => {
       document.getElementById(inputId)?.addEventListener('keydown', (e) => {
         if (e.key === '-' || e.key === 'e' || e.key === 'E') {
@@ -214,20 +211,16 @@ window.Pages.compras = {
       });
     });
 
-    // Agregar ítem
     document.getElementById('btn-agregar-item').addEventListener('click', () => this.addItem());
 
-    // Delegación para eliminar ítem del carrito de compra
     document.getElementById('compra-items-tbody').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-remove-index]');
       if (!btn) return;
       this.removeItem(Number(btn.dataset.removeIndex));
     });
 
-    // Registrar compra
     document.getElementById('btn-registrar-compra').addEventListener('click', () => this.registrarCompra());
 
-    // Filtros de historial
     const aplicarFiltros = () => {
       this.filtrosHistorial = {
         proveedor_id: document.getElementById('filtro-compra-proveedor')?.value || '',
@@ -252,7 +245,6 @@ window.Pages.compras = {
       aplicarFiltros();
     });
 
-    // Delegación para ver detalle de compra
     document.getElementById('compras-historial-tbody')?.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-detalle-id]');
       if (!btn) return;

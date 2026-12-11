@@ -105,13 +105,16 @@ function obtenerCarpetaTrabajoArca() {
 function resolverDatosFiscalesReceptor({ venta, esMonotributo, cbteTipoForzado }) {
   const docNroStr = String(venta.cliente_doc_nro || '0').replace(/\D/g, '');
   const docTipoGuardado = Number(venta.cliente_doc_tipo) || 99;
+  const condGuardada = Number(venta.cliente_condicion_iva);
   const docNro = Number(docNroStr) || 0;
 
   let docTipo = 99;
   if (docNro === 0) {
     docTipo = 99;
   } else if (docNroStr.length === 11) {
-    docTipo = docTipoGuardado === 86 ? 86 : 80;
+    docTipo = CONDICIONES_FACTURA_A.has(condGuardada)
+      ? 80
+      : (docTipoGuardado === 86 ? 86 : 80);
   } else if (docNroStr.length === 7 || docNroStr.length === 8) {
     docTipo = 96;
   } else {
@@ -120,7 +123,6 @@ function resolverDatosFiscalesReceptor({ venta, esMonotributo, cbteTipoForzado }
     };
   }
 
-  const condGuardada = Number(venta.cliente_condicion_iva);
   let condicionIvaReceptor;
 
   if (docTipo === 99 || docNro === 0) {
@@ -279,7 +281,6 @@ function registerArcaHandlers() {
       const ivaArray = [];
 
       if (!esMonotributo && cbteTipo !== 11) {
-        // 1) Agrupar importes brutos ajustados por alícuota para evitar deriva de redondeo por ítem
         const subtotalVenta = redondearMoneda(venta.subtotal);
         const factorAjuste = subtotalVenta > 0 ? impTotal / subtotalVenta : 1;
         const brutosPorAlicuota = new Map();
@@ -295,7 +296,6 @@ function registerArcaHandlers() {
           brutosPorAlicuota.set(idAfip, prev);
         }
 
-        // Reconciliar diferencia de centavos entre suma de grupos brutos e impTotal
         const gruposLista = Array.from(brutosPorAlicuota.values());
         const sumaBrutos = redondearMoneda(gruposLista.reduce((acc, g) => acc + g.bruto, 0));
         const diffBruto = redondearMoneda(impTotal - sumaBrutos);
@@ -303,7 +303,6 @@ function registerArcaHandlers() {
           gruposLista[0].bruto = redondearMoneda(gruposLista[0].bruto + diffBruto);
         }
 
-        // 2) Calcular Neto e IVA una sola vez por cada alícuota
         impNeto = 0;
         impIVA = 0;
         for (const g of gruposLista) {
@@ -325,7 +324,6 @@ function registerArcaHandlers() {
           });
         }
 
-        // Garantía final de cuadre exacto ImpTotal = ImpNeto + ImpIVA (evita Error 10048)
         const diffFinal = redondearMoneda(impTotal - redondearMoneda(impNeto + impIVA));
         if (diffFinal !== 0 && ivaArray.length > 0) {
           impNeto = redondearMoneda(impNeto + diffFinal);

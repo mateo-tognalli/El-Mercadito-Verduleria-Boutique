@@ -45,7 +45,10 @@ function registerComprasHandlers() {
     if (cabecera.length === 0) throw new Error('Compra no encontrada.');
 
     const [detalle] = await query(
-      `SELECT cd.*, p.nombre AS producto_nombre, p.codigo_barras
+      `SELECT cd.*,
+              ROUND(cd.cantidad * cd.costo_unitario, 2) AS subtotal,
+              p.nombre AS producto_nombre,
+              p.codigo_barras
        FROM compras_detalle cd
        INNER JOIN productos p ON cd.producto_id = p.id
        WHERE cd.compra_id = ?`,

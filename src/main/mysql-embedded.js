@@ -1,6 +1,7 @@
 const { spawn, execFile, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const net = require('net');
 const mysql = require('mysql2/promise');
 const { paths } = require('./paths');
@@ -94,6 +95,28 @@ class MySQLEmbeddedManager {
     } catch { }
   }
 
+  createBootstrapInitFile() {
+    const escapedPass = this.lanPassword.replace(/'/g, "''");
+    const sqlStatements = [
+      `CREATE USER IF NOT EXISTS '${this.rootUser}'@'127.0.0.1' IDENTIFIED BY '';`,
+      `GRANT ALL PRIVILEGES ON *.* TO '${this.rootUser}'@'127.0.0.1' WITH GRANT OPTION;`,
+      `CREATE DATABASE IF NOT EXISTS \`${this.dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`,
+      `CREATE USER IF NOT EXISTS '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}';`,
+      `ALTER USER '${this.lanUser}'@'%' IDENTIFIED BY '${escapedPass}';`,
+      `GRANT ALL PRIVILEGES ON \`${this.dbName}\`.* TO '${this.lanUser}'@'%' WITH GRANT OPTION;`,
+      `GRANT PROCESS ON *.* TO '${this.lanUser}'@'%';`,
+      'FLUSH PRIVILEGES;',
+      ''
+    ].join('\n');
+
+    const initFilePath = path.join(
+      os.tmpdir(),
+      `mercadito_init_${process.pid}_${Date.now()}.sql`
+    );
+    fs.writeFileSync(initFilePath, sqlStatements, { encoding: 'utf8', mode: 0o600 });
+    return initFilePath;
+  }
+
   async initializeDataDir() {
     const mysqlSystemDir = path.join(this.dataDir, 'mysql');
     if (fs.existsSync(mysqlSystemDir)) return false;
@@ -156,10 +179,14 @@ class MySQLEmbeddedManager {
     await this.initializeDataDir();
     this.ensureWindowsFirewallRule();
 
+    const initFilePath = this.createBootstrapInitFile();
+    const normalizedInitPath = initFilePath.replace(/\\/g, '/');
+
     const args = [
       `--basedir=${this.baseDir}`,
       `--datadir=${this.dataDir}`,
       `--port=${this.port}`,
+      `--init-file=${normalizedInitPath}`,
       '--bind-address=0.0.0.0',
       '--character-set-server=utf8mb4',
       '--collation-server=utf8mb4_unicode_ci',
@@ -172,49 +199,57 @@ class MySQLEmbeddedManager {
     let earlyExitError = null;
     let stderrLogs = '';
 
-    this.process = spawn(this.mysqldPath, args, {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true
-    });
+    try {
+      this.process = spawn(this.mysqldPath, args, {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true
+      });
 
-    this.process.stderr.on('data', (chunk) => {
-      stderrLogs += chunk.toString();
-      if (stderrLogs.length > 3000) {
-        stderrLogs = stderrLogs.slice(-3000);
-      }
-    });
+      this.process.stderr.on('data', (chunk) => {
+        stderrLogs += chunk.toString();
+        if (stderrLogs.length > 3000) {
+          stderrLogs = stderrLogs.slice(-3000);
+        }
+      });
 
-    this.process.on('error', (err) => {
-      earlyExitError = err;
-    });
+      this.process.on('error', (err) => {
+        earlyExitError = err;
+      });
 
-    this.process.on('exit', (code) => {
-      this.isRunning = false;
-      this.process = null;
-      if (code !== 0 && code !== null) {
-        earlyExitError = new Error(
-          `mysqld.exe se cerró con código ${code}.\nDetalle: ${stderrLogs.trim() || 'Sin salida de error'}`
-        );
-      }
-    });
+      this.process.on('exit', (code) => {
+        this.isRunning = false;
+        this.process = null;
+        if (code !== 0 && code !== null) {
+          earlyExitError = new Error(
+            `mysqld.exe se cerró con código ${code}.\nDetalle: ${stderrLogs.trim() || 'Sin salida de error'}`
+          );
+        }
+      });
 
-    const maxWaitMs = 35000;
-    const startTime = Date.now();
-    while (Date.now() - startTime < maxWaitMs) {
-      if (earlyExitError) {
-        throw earlyExitError;
+      const maxWaitMs = 35000;
+      const startTime = Date.now();
+      while (Date.now() - startTime < maxWaitMs) {
+        if (earlyExitError) {
+          throw earlyExitError;
+        }
+        if (await this.isPortOpen(this.port)) {
+          this.isRunning = true;
+          await this.configureLanPrivileges();
+          return { host: '127.0.0.1', port: this.port };
+        }
+        await new Promise((r) => setTimeout(r, 300));
       }
-      if (await this.isPortOpen(this.port)) {
-        this.isRunning = true;
-        await this.configureLanPrivileges();
-        return { host: '127.0.0.1', port: this.port };
-      }
-      await new Promise((r) => setTimeout(r, 300));
+
+      throw new Error(
+        `Timeout iniciando el motor MySQL embebido en puerto ${this.port}.\nLog: ${stderrLogs.trim() || 'Sin mensajes'}`
+      );
+    } finally {
+      try {
+        if (fs.existsSync(initFilePath)) {
+          fs.unlinkSync(initFilePath);
+        }
+      } catch { }
     }
-
-    throw new Error(
-      `Timeout iniciando el motor MySQL embebido en puerto ${this.port}.\nLog: ${stderrLogs.trim() || 'Sin mensajes'}`
-    );
   }
 
   async configureLanPrivileges() {

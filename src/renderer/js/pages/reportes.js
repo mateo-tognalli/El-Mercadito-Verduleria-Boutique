@@ -12,18 +12,6 @@ window.Pages.reportes = {
   charts: {},
   _outsideClickHandler: null,
 
-  _fmtFecha(valor, fallback = '-') {
-    if (!valor) return fallback;
-    return typeof formatearFechaAR === 'function' ? formatearFechaAR(valor) : valor;
-  },
-
-  _fmtFechaArchivo(valor, fallback = '') {
-    if (!valor) return fallback;
-    return typeof formatearFechaArchivoAR === 'function'
-      ? formatearFechaArchivoAR(valor)
-      : String(valor).replace(/\//g, '-');
-  },
-
   render() {
     return `
       <style>
@@ -456,12 +444,10 @@ window.Pages.reportes = {
       this.loadData();
     });
 
-    // Alternar Vista Listas / Vista Gráficos
     document.getElementById('btn-toggle-vista').addEventListener('click', () => {
       this.toggleVista();
     });
 
-    // Menú desplegable Exportar (Excel / PDF)
     const exportMenu = document.getElementById('rep-export-menu');
     const exportWrapper = document.getElementById('rep-export-wrapper');
 
@@ -553,8 +539,8 @@ window.Pages.reportes = {
 
       const rangoEl = document.getElementById('rep-rango-texto');
       if (rangoEl) {
-        const desdeTxt = this._fmtFecha(filtros.fechaDesde, 'Inicio');
-        const hastaTxt = this._fmtFecha(filtros.fechaHasta, 'Hoy');
+        const desdeTxt = filtros.fechaDesde ? formatearFechaAR(filtros.fechaDesde) : 'Inicio';
+        const hastaTxt = filtros.fechaHasta ? formatearFechaAR(filtros.fechaHasta) : 'Hoy';
         rangoEl.textContent = `${desdeTxt} al ${hastaTxt}`;
       }
 
@@ -573,7 +559,6 @@ window.Pages.reportes = {
           )
           .join('');
 
-      // KPIs de Ingresos por período
       document.getElementById('rep-total-ventas').textContent = String(kpis.cantidad_ventas);
       document.getElementById('rep-ingresos-totales').textContent = App.formatCurrency(kpis.facturacion_neta);
       document.getElementById('rep-promedio-venta').textContent = App.formatCurrency(kpis.ticket_promedio);
@@ -595,7 +580,6 @@ window.Pages.reportes = {
       gananciaEl.style.color = kpis.ganancia_neta < 0 ? 'var(--danger)' : '#15803d';
       document.getElementById('rep-stock-valor').textContent = App.formatCurrency(inventario.valor_costo);
 
-      // Tabla Top 10 Productos más vendidos
       const tbodyProd = document.getElementById('rep-tabla-productos');
       tbodyProd.innerHTML =
         topProductos.length === 0
@@ -615,7 +599,6 @@ window.Pages.reportes = {
             })
             .join('');
 
-      // Tabla Top 10 Vendedores (Caja)
       const tbodyTerm = document.getElementById('rep-tabla-terminales');
       tbodyTerm.innerHTML =
         porTerminal.length === 0
@@ -634,7 +617,6 @@ window.Pages.reportes = {
             )
             .join('');
 
-      // Tabla Métodos de Pago
       const tbodyMetodos = document.getElementById('rep-tabla-metodos');
       tbodyMetodos.innerHTML =
         porMetodo.length === 0
@@ -672,13 +654,12 @@ window.Pages.reportes = {
     const { serieTemporal, topProductos, porTerminal, porMetodo } = data;
     const palette = ['#16a34a', '#2563eb', '#d97706', '#7c3aed', '#0891b2', '#dc2626', '#059669', '#4f46e5', '#ea580c', '#0d9488'];
 
-    // 1. Gráfico Ingresos por período (fechas en formato argentino DD/MM/AAAA)
     const ctxIngresos = document.getElementById('chart-ingresos-periodo');
     if (ctxIngresos) {
       this.charts.ingresos = new Chart(ctxIngresos, {
         type: 'bar',
         data: {
-          labels: serieTemporal.length ? serieTemporal.map((s) => this._fmtFecha(s.etiqueta)) : ['Sin datos'],
+          labels: serieTemporal.length ? serieTemporal.map((s) => formatearFechaAR(s.etiqueta)) : ['Sin datos'],
           datasets: [
             {
               label: 'Ingresos ($)',
@@ -704,7 +685,6 @@ window.Pages.reportes = {
       });
     }
 
-    // 2. Gráfico Top 10 Productos más vendidos (barras horizontales)
     const ctxProductos = document.getElementById('chart-top-productos');
     if (ctxProductos) {
       this.charts.productos = new Chart(ctxProductos, {
@@ -741,7 +721,6 @@ window.Pages.reportes = {
       });
     }
 
-    // 3. Gráfico Top 10 Vendedores (Caja)
     const ctxVendedores = document.getElementById('chart-top-vendedores');
     if (ctxVendedores) {
       this.charts.vendedores = new Chart(ctxVendedores, {
@@ -773,7 +752,6 @@ window.Pages.reportes = {
       });
     }
 
-    // 4. Gráfico Métodos de Pago
     const ctxMetodos = document.getElementById('chart-metodos-pago');
     if (ctxMetodos) {
       this.charts.metodos = new Chart(ctxMetodos, {
@@ -826,8 +804,8 @@ window.Pages.reportes = {
       const filtros = this.getFiltros();
       const { kpis, topProductos, porTerminal, porMetodo } = this.lastData;
 
-      const desdeAR = this._fmtFecha(filtros.fechaDesde, 'Inicio');
-      const hastaAR = this._fmtFecha(filtros.fechaHasta, 'Hoy');
+      const desdeAR = filtros.fechaDesde ? formatearFechaAR(filtros.fechaDesde) : 'Inicio';
+      const hastaAR = filtros.fechaHasta ? formatearFechaAR(filtros.fechaHasta) : 'Hoy';
 
       const kpisHtml = `
         <div class="kpi-grid">
@@ -989,8 +967,8 @@ window.Pages.reportes = {
       `;
 
       const sufijo = this.vistaGraficos ? 'Graficos' : 'Listas';
-      const desdeArchivo = this._fmtFechaArchivo(filtros.fechaDesde, 'inicio');
-      const hastaArchivo = this._fmtFechaArchivo(filtros.fechaHasta, 'hoy');
+      const desdeArchivo = filtros.fechaDesde ? formatearFechaArchivoAR(filtros.fechaDesde) : 'inicio';
+      const hastaArchivo = filtros.fechaHasta ? formatearFechaArchivoAR(filtros.fechaHasta) : 'hoy';
 
       const res = await window.api.impresion.generarPDF({
         html: htmlPDF,

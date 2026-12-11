@@ -14,18 +14,6 @@ CREATE TABLE IF NOT EXISTS usuarios (
   INDEX idx_usuarios_updated (updated_at)
 ) ENGINE=InnoDB;
 
-CREATE TABLE IF NOT EXISTS codigos_recuperacion (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  usuario_id INT NOT NULL,
-  codigo VARCHAR(10) NOT NULL,
-  expira_en DATETIME NOT NULL,
-  usado TINYINT(1) NOT NULL DEFAULT 0,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  INDEX idx_codrec_updated (updated_at),
-  CONSTRAINT fk_codrec_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE
-) ENGINE=InnoDB;
-
 CREATE TABLE IF NOT EXISTS configuracion (
   clave VARCHAR(100) PRIMARY KEY,
   valor TEXT NULL,
@@ -86,7 +74,7 @@ CREATE TABLE IF NOT EXISTS ventas (
   cliente_id INT NULL,
   cliente_doc_tipo INT NOT NULL DEFAULT 99,
   cliente_doc_nro VARCHAR(20) NOT NULL DEFAULT '0',
-  cliente_condicion_iva INT NULL DEFAULT 5,
+  cliente_condicion_iva INT NOT NULL DEFAULT 5,
   metodo_pago VARCHAR(40) NOT NULL DEFAULT 'Efectivo',
   subtotal DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   interes_pct DECIMAL(5, 2) NOT NULL DEFAULT 0.00,
@@ -188,16 +176,10 @@ LEFT JOIN facturas_arca f ON f.venta_id = v.id;
 INSERT IGNORE INTO configuracion (clave, valor) VALUES
   ('nombre_negocio', 'El Mercadito'),
   ('negocio_cuit', ''),
-  ('negocio_direccion', ''),
-  ('negocio_telefono', ''),
-  ('email_smtp_host', ''),
-  ('email_smtp_port', '587'),
-  ('email_smtp_user', ''),
-  ('email_smtp_pass', ''),
   ('ruta_backup', ''),
   ('arca_entorno', 'homologacion'),
   ('arca_condicion_iva', 'monotributo'),
   ('arca_access_token', ''),
   ('arca_cert_pem', ''),
   ('arca_key_pem', ''),
-  ('clave_maestra_recuperacion', 'MERCADITO2026');
+  ('clave_maestra_recuperacion', '');

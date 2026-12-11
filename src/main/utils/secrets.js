@@ -6,23 +6,6 @@ function isEncryptedSecret(value) {
     return typeof value === 'string' && value.startsWith(DPAPI_PREFIX);
 }
 
-function encryptSecret(plainText) {
-    if (plainText === null || plainText === undefined) return '';
-    const str = String(plainText);
-    if (!str) return '';
-    if (isEncryptedSecret(str)) return str;
-
-    try {
-        if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
-            const encryptedBuf = safeStorage.encryptString(str);
-            return DPAPI_PREFIX + encryptedBuf.toString('base64');
-        }
-    } catch (err) {
-        console.warn('[SECRETS] No se pudo cifrar con safeStorage:', err.message);
-    }
-    return str;
-}
-
 function decryptSecret(storedValue) {
     if (storedValue === null || storedValue === undefined) return '';
     const str = String(storedValue);
@@ -41,4 +24,4 @@ function decryptSecret(storedValue) {
     return '';
 }
 
-module.exports = { encryptSecret, decryptSecret, isEncryptedSecret };
+module.exports = { decryptSecret, isEncryptedSecret };

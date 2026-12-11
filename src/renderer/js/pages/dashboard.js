@@ -117,11 +117,7 @@ window.Pages.dashboard = {
     `;
 
     document.getElementById('btn-ir-config-clave')?.addEventListener('click', () => {
-      if (typeof App.navigate === 'function') {
-        App.navigate('configuracion');
-      } else {
-        document.querySelector('[data-page="configuracion"]')?.click();
-      }
+      App.navigate('configuracion');
     });
   },
 

@@ -1,30 +1,10 @@
 const { ipcMain } = require('electron');
-const crypto = require('crypto');
 const { query } = require('../database');
 const cluster = require('../lan-cluster');
 const { decryptSecret } = require('../utils/secrets');
+const { hashPassword, verifyPassword } = require('../security');
 
 let activeSessionUser = null;
-
-function hashPassword(plain) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(String(plain), salt, 64).toString('hex');
-  return `scrypt:${salt}:${hash}`;
-}
-
-function verifyPassword(plain, stored) {
-  if (!stored) return false;
-  if (stored.startsWith('scrypt:')) {
-    const [, salt, key] = stored.split(':');
-    if (!salt || !key) return false;
-    const derived = crypto.scryptSync(String(plain), salt, 64).toString('hex');
-    const keyBuf = Buffer.from(key, 'hex');
-    const derivedBuf = Buffer.from(derived, 'hex');
-    if (keyBuf.length !== derivedBuf.length) return false;
-    return crypto.timingSafeEqual(keyBuf, derivedBuf);
-  }
-  return String(plain) === String(stored);
-}
 
 function getActiveUser() {
   return activeSessionUser;
@@ -216,7 +196,6 @@ function registerAuthHandlers() {
     const target = existingRows[0];
     if (!target) throw new Error('Usuario no encontrado.');
 
-    // Evitar dejar el sistema sin ningún administrador activo
     if (target.rol === 'admin' && (rol !== 'admin' || !activo)) {
       const [[{ adminsActivos }]] = await query(
         "SELECT COUNT(*) AS adminsActivos FROM usuarios WHERE rol = 'admin' AND activo = 1 AND deleted_at IS NULL AND id != ?",
@@ -279,7 +258,6 @@ function registerAuthHandlers() {
       }
     }
 
-    // Soft-delete para replicar la baja a todos los nodos del clúster LAN y liberar el username
     await query(
       "UPDATE usuarios SET activo = 0, deleted_at = NOW(), username = CONCAT(LEFT(username, 30), '_del_', id) WHERE id = ? AND deleted_at IS NULL",
       [userId]
@@ -289,4 +267,4 @@ function registerAuthHandlers() {
   });
 }
 
-module.exports = { registerAuthHandlers, hashPassword, getActiveUser, requireAdmin };
+module.exports = { registerAuthHandlers, getActiveUser, requireAdmin };

@@ -1,6 +1,7 @@
 const { ipcMain } = require('electron');
 const { query, calcularPaginacion, queryPaginada } = require('../database');
 const cluster = require('../lan-cluster');
+const { requireAdmin } = require('./auth.handlers');
 
 function normalizarSoloDigitos(valor) {
   if (valor === null || valor === undefined) return '';
@@ -105,6 +106,7 @@ function registerClientesHandlers() {
   });
 
   ipcMain.handle('clientes:eliminar', async (_event, id) => {
+    requireAdmin();
     if (!id) throw new Error('El ID del cliente es requerido.');
 
     const [result] = await query(

@@ -17,7 +17,6 @@ const AUTO_INCREMENT_STEP = 10;
 
 const REPLICATED_TABLES = [
   { name: 'usuarios', pk: 'id' },
-  { name: 'codigos_recuperacion', pk: 'id' },
   { name: 'configuracion', pk: 'clave' },
   { name: 'clientes', pk: 'id' },
   { name: 'proveedores', pk: 'id' },
@@ -28,6 +27,28 @@ const REPLICATED_TABLES = [
   { name: 'compras_detalle', pk: 'id' },
   { name: 'facturas_arca', pk: 'id' }
 ];
+
+function normalizeDataVersion(v) {
+  if (v && typeof v === 'object') {
+    return {
+      maxIds: Number(v.maxIds) || 0,
+      maxTs: Number(v.maxTs) || 0,
+    };
+  }
+  const num = Number(v) || 0;
+  return {
+    maxIds: Math.floor(num / 10000000000),
+    maxTs: num % 10000000000,
+  };
+}
+
+function compareDataVersions(a, b) {
+  const va = normalizeDataVersion(a);
+  const vb = normalizeDataVersion(b);
+  if (va.maxIds !== vb.maxIds) return va.maxIds > vb.maxIds ? 1 : -1;
+  if (va.maxTs !== vb.maxTs) return va.maxTs > vb.maxTs ? 1 : -1;
+  return 0;
+}
 
 function subtractSecondsFromMysqlTimestamp(tsString, seconds = 5) {
   if (!tsString || typeof tsString !== 'string') return '1970-01-01 00:00:00';
@@ -59,7 +80,7 @@ class LanClusterManager extends EventEmitter {
 
     this.role = 'INIT'; // 'INIT' | 'MASTER' | 'SLAVE' | 'ELECTION'
     this.epoch = 1;
-    this.dataVersion = 0;
+    this.dataVersion = { maxIds: 0, maxTs: 0 };
 
     this.masterInfo = null;
     this.lastMasterHeartbeat = 0;
@@ -242,7 +263,7 @@ class LanClusterManager extends EventEmitter {
     // 3. Descubrimiento automático en LAN
     const discoveredMaster = await this.discoverExistingMaster(1800);
 
-    if (discoveredMaster && discoveredMaster.dataVersion >= this.dataVersion) {
+    if (discoveredMaster && compareDataVersions(discoveredMaster.dataVersion, this.dataVersion) >= 0) {
       await this.becomeSlave(discoveredMaster);
     } else {
       if (discoveredMaster && discoveredMaster.epoch >= this.epoch) {
@@ -277,7 +298,8 @@ class LanClusterManager extends EventEmitter {
         if (
           !bestMaster ||
           masterData.epoch > bestMaster.epoch ||
-          (masterData.epoch === bestMaster.epoch && masterData.dataVersion > bestMaster.dataVersion)
+          (masterData.epoch === bestMaster.epoch &&
+            compareDataVersions(masterData.dataVersion, bestMaster.dataVersion) > 0)
         ) {
           bestMaster = masterData;
         }
@@ -338,7 +360,7 @@ class LanClusterManager extends EventEmitter {
           ip: senderIp,
           port: msg.port || mysqlEmbedded.port,
           epoch: msg.epoch || 1,
-          dataVersion: msg.dataVersion || 0
+          dataVersion: normalizeDataVersion(msg.dataVersion)
         };
 
         if (this.role === 'INIT') {
@@ -348,11 +370,12 @@ class LanClusterManager extends EventEmitter {
 
         // Resolución anti Split-Brain
         if (this.role === 'MASTER') {
+          const versionCmp = compareDataVersions(incoming.dataVersion, this.dataVersion);
           const remoteWins =
             incoming.epoch > this.epoch ||
-            (incoming.epoch === this.epoch && incoming.dataVersion > this.dataVersion) ||
+            (incoming.epoch === this.epoch && versionCmp > 0) ||
             (incoming.epoch === this.epoch &&
-              incoming.dataVersion === this.dataVersion &&
+              versionCmp === 0 &&
               incoming.nodeId < this.nodeIdentity.nodeId);
 
           if (remoteWins) {
@@ -366,7 +389,7 @@ class LanClusterManager extends EventEmitter {
         }
 
         if (this.role === 'ELECTION') {
-          if (incoming.epoch > this.epoch || incoming.dataVersion >= this.dataVersion) {
+          if (incoming.epoch > this.epoch || compareDataVersions(incoming.dataVersion, this.dataVersion) >= 0) {
             this.resetSyncState();
             this.becomeSlave(incoming);
           }
@@ -374,7 +397,10 @@ class LanClusterManager extends EventEmitter {
         }
 
         if (!this.masterInfo || incoming.epoch >= this.masterInfo.epoch) {
-          const masterChanged = !this.masterInfo || this.masterInfo.ip !== incoming.ip;
+          const masterChanged =
+            !this.masterInfo ||
+            this.masterInfo.ip !== incoming.ip ||
+            this.masterInfo.port !== incoming.port;
           this.masterInfo = incoming;
           this.epoch = incoming.epoch;
           this.lastMasterHeartbeat = Date.now();
@@ -389,14 +415,19 @@ class LanClusterManager extends EventEmitter {
       }
 
       case 'ELECTION_CANDIDATE': {
-        if (this.role === 'ELECTION') {
-          this.electionCandidates.set(msg.senderId, {
-            nodeId: msg.senderId,
-            terminalName: msg.terminalName,
-            ip: senderIp,
-            dataVersion: msg.dataVersion || 0,
-            createdAt: msg.createdAt || Number.MAX_SAFE_INTEGER
-          });
+        const candidate = {
+          nodeId: msg.senderId,
+          terminalName: msg.terminalName,
+          ip: senderIp,
+          port: msg.port || mysqlEmbedded.port,
+          dataVersion: normalizeDataVersion(msg.dataVersion),
+          createdAt: msg.createdAt || Number.MAX_SAFE_INTEGER
+        };
+
+        if (this.role === 'SLAVE') {
+          this.triggerFailoverElection(candidate);
+        } else if (this.role === 'ELECTION') {
+          this.electionCandidates.set(msg.senderId, candidate);
         }
         break;
       }
@@ -494,16 +525,21 @@ class LanClusterManager extends EventEmitter {
     }, 800);
   }
 
-  async triggerFailoverElection() {
+  async triggerFailoverElection(initialCandidate = null) {
     if (this.role === 'ELECTION' || this.role === 'MASTER') return;
     this.role = 'ELECTION';
     this.electionCandidates.clear();
+
+    if (initialCandidate && initialCandidate.nodeId) {
+      this.electionCandidates.set(initialCandidate.nodeId, initialCandidate);
+    }
 
     this.dataVersion = await this.computeLocalDataVersion(true);
     const selfCandidate = {
       nodeId: this.nodeIdentity.nodeId,
       terminalName: this.nodeIdentity.terminalName,
       ip: this.getPrimaryLocalIp(),
+      port: mysqlEmbedded.port,
       dataVersion: this.dataVersion,
       createdAt: this.nodeIdentity.createdAt
     };
@@ -511,6 +547,7 @@ class LanClusterManager extends EventEmitter {
 
     this.broadcastPacket({
       type: 'ELECTION_CANDIDATE',
+      port: selfCandidate.port,
       dataVersion: selfCandidate.dataVersion,
       createdAt: selfCandidate.createdAt
     });
@@ -521,7 +558,8 @@ class LanClusterManager extends EventEmitter {
 
     const candidates = Array.from(this.electionCandidates.values());
     candidates.sort((a, b) => {
-      if (b.dataVersion !== a.dataVersion) return b.dataVersion - a.dataVersion;
+      const versionCmp = compareDataVersions(b.dataVersion, a.dataVersion);
+      if (versionCmp !== 0) return versionCmp;
       if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
       return a.nodeId.localeCompare(b.nodeId);
     });
@@ -529,10 +567,19 @@ class LanClusterManager extends EventEmitter {
     const winner = candidates[0];
     if (winner && winner.nodeId === this.nodeIdentity.nodeId) {
       await this.becomeMaster();
-    } else {
-      this.masterInfo = null;
+    } else if (winner) {
+      this.masterInfo = {
+        nodeId: winner.nodeId,
+        terminalName: winner.terminalName,
+        ip: winner.ip,
+        port: winner.port || mysqlEmbedded.port,
+        epoch: this.epoch,
+        dataVersion: winner.dataVersion
+      };
       this.role = 'SLAVE';
       this.lastMasterHeartbeat = Date.now();
+      this.resetSyncState();
+      this.emit('master-changed', this.getConnectionConfig());
     }
   }
 
@@ -574,7 +621,7 @@ class LanClusterManager extends EventEmitter {
             (SELECT COALESCE(MAX(id), 0) FROM productos) +
             (SELECT COALESCE(MAX(id), 0) FROM clientes) +
             (SELECT COALESCE(MAX(id), 0) FROM proveedores)
-          ) * 10000000000 +
+          ) AS max_ids,
           COALESCE(UNIX_TIMESTAMP(GREATEST(
             COALESCE((SELECT MAX(updated_at) FROM ventas), '1970-01-01'),
             COALESCE((SELECT MAX(updated_at) FROM compras), '1970-01-01'),
@@ -584,11 +631,14 @@ class LanClusterManager extends EventEmitter {
             COALESCE((SELECT MAX(updated_at) FROM proveedores), '1970-01-01'),
             COALESCE((SELECT MAX(updated_at) FROM usuarios), '1970-01-01'),
             COALESCE((SELECT MAX(updated_at) FROM configuracion), '1970-01-01')
-          )), 0) AS version
+          )), 0) AS max_ts
       `);
       this._dataVersionDirty = false;
       this._lastVersionCheck = now;
-      return Number(row?.version || 0);
+      return {
+        maxIds: Number(row?.max_ids || 0),
+        maxTs: Number(row?.max_ts || 0),
+      };
     } catch {
       if (this._monitorConn) {
         try { await this._monitorConn.end(); } catch { }
@@ -618,7 +668,8 @@ class LanClusterManager extends EventEmitter {
         password: mysqlEmbedded.lanPassword,
         database: mysqlEmbedded.dbName,
         connectTimeout: 2500,
-        dateStrings: true
+        dateStrings: true,
+        allowPublicKeyRetrieval: true
       });
 
       localConn = await mysql.createConnection({
@@ -627,7 +678,8 @@ class LanClusterManager extends EventEmitter {
         user: mysqlEmbedded.rootUser,
         password: mysqlEmbedded.rootPassword,
         database: mysqlEmbedded.dbName,
-        dateStrings: true
+        dateStrings: true,
+        allowPublicKeyRetrieval: true
       });
 
       await localConn.query('SET FOREIGN_KEY_CHECKS = 0');

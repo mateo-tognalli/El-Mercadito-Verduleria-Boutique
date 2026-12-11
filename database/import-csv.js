@@ -10,28 +10,15 @@ const mysql = require('mysql2/promise');
 const fs = require('fs');
 const path = require('path');
 
-// Cargar variables de entorno
 require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 
-/**
- * Parsea un número con formato argentino (punto como separador de miles,
- * coma como separador decimal). Ej: "1.333,00" → 1333.00
- */
 function parseArgNumber(str) {
   if (!str || str.trim() === '') return 0;
-  // Quitar puntos de miles, reemplazar coma decimal por punto
   const cleaned = str.trim().replace(/\./g, '').replace(',', '.');
   const num = parseFloat(cleaned);
   return isNaN(num) ? 0 : num;
 }
 
-/**
- * Parsea una línea CSV respetando comillas.
- * Cada fila del CSV tiene el formato:
- *   "Header1","Header2",...,"Valor1","Valor2",...
- * donde los primeros 14 campos son los nombres de columna
- * y los siguientes 14 son los valores correspondientes.
- */
 function parseCSVLine(line) {
   const fields = [];
   let current = '';
@@ -43,7 +30,7 @@ function parseCSVLine(line) {
     if (ch === '"') {
       if (inQuotes && i + 1 < line.length && line[i + 1] === '"') {
         current += '"';
-        i++; // saltar comilla escapada
+        i++;
       } else {
         inQuotes = !inQuotes;
       }
@@ -54,7 +41,7 @@ function parseCSVLine(line) {
       current += ch;
     }
   }
-  fields.push(current); // último campo
+  fields.push(current);
 
   return fields;
 }
@@ -63,10 +50,9 @@ async function importCSV() {
   let connection;
 
   try {
-    // ── Conectar a MySQL ──────────────────────────────────────
     connection = await mysql.createConnection({
-      host: process.env.DB_HOST || 'localhost',
-      port: parseInt(process.env.DB_PORT, 10) || 3306,
+      host: process.env.DB_HOST || '127.0.0.1',
+      port: parseInt(process.env.DB_PORT, 10) || 3307,
       user: process.env.DB_USER || 'root',
       password: process.env.DB_PASSWORD || '',
       database: process.env.DB_NAME || 'el_mercadito',
@@ -74,15 +60,12 @@ async function importCSV() {
 
     console.log('✔ Conectado a MySQL.');
 
-    // ── Leer el CSV ───────────────────────────────────────────
     const csvPath = path.resolve(__dirname, '..', 'lista productos.csv');
     const raw = fs.readFileSync(csvPath, 'utf-8');
     const lines = raw.split(/\r?\n/).filter(l => l.trim() !== '');
 
     console.log(`📄 Archivo CSV leído: ${lines.length} líneas.`);
 
-    // ── Parsear todas las filas ───────────────────────────────
-    // Cada línea tiene 28 campos: 14 headers + 14 valores
     const HEADERS = [
       'Articulo', 'Descripcion', 'Proveedor', 'Marca',
       'Cotizacion', 'Rubro', 'Stock', 'Stock_Min',
@@ -99,7 +82,6 @@ async function importCSV() {
         continue;
       }
 
-      // Los valores están en las posiciones 14..27
       const row = {};
       for (let j = 0; j < HEADERS.length; j++) {
         row[HEADERS[j]] = fields[14 + j];
@@ -110,18 +92,15 @@ async function importCSV() {
 
     console.log(`📦 Productos parseados: ${productos.length}`);
 
-    // ── Crear proveedores únicos ──────────────────────────────
     const proveedoresUnicos = [...new Set(
       productos.map(p => p.Proveedor.trim()).filter(p => p !== '')
     )];
 
     console.log(`🏭 Proveedores únicos encontrados: ${proveedoresUnicos.length}`);
 
-    // Map: nombre proveedor → id en la base de datos
     const proveedorMap = new Map();
 
     for (const nombre of proveedoresUnicos) {
-      // Verificar si ya existe
       const [existing] = await connection.execute(
         'SELECT id FROM proveedores WHERE razon_social = ? AND deleted_at IS NULL',
         [nombre]
@@ -140,7 +119,6 @@ async function importCSV() {
       }
     }
 
-    // ── Insertar productos ────────────────────────────────────
     let insertados = 0;
     let duplicados = 0;
     let errores = 0;
@@ -151,12 +129,13 @@ async function importCSV() {
         const nombre = prod.Descripcion.trim();
         const costo = parseArgNumber(prod.Costo);
         const stock = parseArgNumber(prod.Stock);
-        const stockMin = parseArgNumber(prod.Stock_Min);
+        const stockMin = !prod.Stock_Min || prod.Stock_Min.trim() === ''
+          ? 5
+          : parseArgNumber(prod.Stock_Min);
         const margen = parseArgNumber(prod['%Lista1']);
         const proveedorNombre = prod.Proveedor.trim();
         const proveedorId = proveedorNombre ? (proveedorMap.get(proveedorNombre) || null) : null;
 
-        // Calcular precio de venta: costo + margen%
         const precioVenta = costo > 0 && margen > 0
           ? Math.round(costo * (1 + margen / 100) * 100) / 100
           : costo;
@@ -167,7 +146,6 @@ async function importCSV() {
           continue;
         }
 
-        // Verificar si ya existe un producto con ese código de barras
         if (codigoBarras) {
           const [existing] = await connection.execute(
             'SELECT id FROM productos WHERE codigo_barras = ? AND deleted_at IS NULL',
@@ -189,7 +167,7 @@ async function importCSV() {
             costo,
             precioVenta,
             stock,
-            stockMin || 5,
+            stockMin,
             proveedorId,
           ]
         );
@@ -201,7 +179,6 @@ async function importCSV() {
       }
     }
 
-    // ── Resumen ───────────────────────────────────────────────
     console.log('');
     console.log('═══════════════════════════════════════════════');
     console.log('  IMPORTACIÓN COMPLETADA');

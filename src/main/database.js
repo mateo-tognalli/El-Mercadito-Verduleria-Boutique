@@ -7,8 +7,6 @@ class ResilientDatabase {
     this.currentConfigKey = null;
 
     this.query = this.query.bind(this);
-    this.execute = this.execute.bind(this);
-    this.getConnection = this.getConnection.bind(this);
     this.withTransaction = this.withTransaction.bind(this);
     this.calcularPaginacion = this.calcularPaginacion.bind(this);
     this.queryPaginada = this.queryPaginada.bind(this);
@@ -46,6 +44,7 @@ class ResilientDatabase {
       connectTimeout: 3000,
       enableKeepAlive: true,
       keepAliveInitialDelay: 5000,
+      allowPublicKeyRetrieval: true,
     });
 
     if (oldPool) {
@@ -104,14 +103,6 @@ class ResilientDatabase {
 
   async query(sql, params = []) {
     return this.executeWithFailover(async (pool) => pool.query(sql, params));
-  }
-
-  async execute(sql, params = []) {
-    return this.executeWithFailover(async (pool) => pool.execute(sql, params));
-  }
-
-  async getConnection() {
-    return this.executeWithFailover(async (pool) => pool.getConnection());
   }
 
   async withTransaction(callback) {

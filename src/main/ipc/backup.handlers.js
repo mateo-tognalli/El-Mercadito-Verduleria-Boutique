@@ -6,6 +6,7 @@ const os = require('os');
 const { query } = require('../database');
 const { paths } = require('../paths');
 const cluster = require('../lan-cluster');
+const { requireAdmin } = require('./auth.handlers');
 
 function resolveMysqldumpPath() {
   if (process.env.MYSQLDUMP_PATH && fs.existsSync(process.env.MYSQLDUMP_PATH)) {
@@ -76,6 +77,8 @@ function ejecutarDump(mysqldumpPath, tmpDefaultsFile, rutaCompleta, dbName, incl
 
 function registerBackupHandlers() {
   ipcMain.handle('backup:ejecutar', async () => {
+    requireAdmin();
+
     const [rutaRows] = await query(
       "SELECT valor FROM configuracion WHERE clave = 'ruta_backup' LIMIT 1"
     );

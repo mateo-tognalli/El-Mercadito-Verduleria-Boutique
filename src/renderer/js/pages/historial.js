@@ -17,25 +17,9 @@ window.Pages.historial = {
     return Math.round((num + Number.EPSILON) * 100) / 100;
   },
 
-  _fmtFechaHora(valor) {
-    if (typeof formatearFechaHoraAR === 'function') {
-      return formatearFechaHoraAR(valor);
-    }
-    return App.formatDateTime(valor);
-  },
-
   render() {
     return `
       <style>
-        #historial-page input[type="number"]::-webkit-outer-spin-button,
-        #historial-page input[type="number"]::-webkit-inner-spin-button {
-          -webkit-appearance: none;
-          margin: 0;
-        }
-        #historial-page input[type="number"] {
-          -moz-appearance: textfield;
-          appearance: textfield;
-        }
         #historial-table {
           width: 100%;
           border-collapse: collapse;
@@ -110,7 +94,7 @@ window.Pages.historial = {
                 <label for="filter-numero" style="font-size:11.5px; font-weight:600; color:var(--text-secondary); line-height:1.2;">
                   Nº de comprobante
                 </label>
-                <input type="number" id="filter-numero" class="form-input" placeholder="Ej: 125" min="1"
+                <input type="number" id="filter-numero" class="form-input no-spin" placeholder="Ej: 125" min="1"
                        style="width:100%; height:36px; margin:0; box-sizing:border-box;">
               </div>
 
@@ -317,7 +301,7 @@ window.Pages.historial = {
           Página <strong>${paginaActual}</strong> de <strong>${totalPaginas}</strong>
         </span>
 
-        <input type="number" id="pag-ir-input" class="form-input" min="1" max="${totalPaginas}"
+        <input type="number" id="pag-ir-input" class="form-input no-spin" min="1" max="${totalPaginas}"
                placeholder="Pág." ${totalPaginas <= 1 ? 'disabled' : ''}
                style="width:68px; height:32px; padding:0 8px; font-size:13px; text-align:center;">
 
@@ -439,7 +423,7 @@ window.Pages.historial = {
           return `
             <tr>
               <td><span class="font-bold">#${v.id}</span>${arcaBadge}</td>
-              <td>${this._fmtFechaHora(v.fecha)}</td>
+              <td>${formatearFechaHoraAR(v.fecha)}</td>
               <td>${v.cliente_nombre ? App.escapeHtml(v.cliente_nombre) : '<span class="text-muted">Consumidor Final</span>'}</td>
               <td><span class="badge ${badgeClass}">${v.metodo_pago === 'Efectivo' ? '💵' : '📱'} ${App.escapeHtml(v.metodo_pago)}</span></td>
               <td class="text-right font-bold">${App.formatCurrency(v.total)}</td>
@@ -528,7 +512,7 @@ window.Pages.historial = {
           <div class="d-flex justify-between mb-2" style="gap:24px; flex-wrap:wrap;">
             <div>
               <span class="text-muted">Fecha:</span><br>
-              <strong>${this._fmtFechaHora(venta.fecha)}</strong>
+              <strong>${formatearFechaHoraAR(venta.fecha)}</strong>
             </div>
             <div>
               <span class="text-muted">Cliente:</span><br>
@@ -577,10 +561,6 @@ window.Pages.historial = {
   },
 
   async verComprobante(ventaId) {
-    if (window.Pages['nueva-venta'] && window.Pages['nueva-venta'].mostrarComprobante) {
-      await window.Pages['nueva-venta'].mostrarComprobante(ventaId);
-    } else {
-      Toast.error('Error: módulo de comprobantes no disponible.');
-    }
+    await Comprobante.mostrar(ventaId);
   },
 };

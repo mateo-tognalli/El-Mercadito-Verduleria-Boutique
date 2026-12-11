@@ -14,8 +14,12 @@ const Toast = {
     return this.container;
   },
 
-  _cleanMessage(message) {
-    return String(message ?? '')
+  cleanMessage(message) {
+    const raw =
+      message && typeof message === 'object' && 'message' in message
+        ? message.message
+        : message;
+    return String(raw ?? '')
       .replace(/^Error invoking remote method '[^']+':\s*/i, '')
       .replace(/^Error:\s*/i, '')
       .trim();
@@ -44,7 +48,7 @@ const Toast = {
       </button>
     `;
 
-    toast.querySelector('.toast-message').textContent = this._cleanMessage(message);
+    toast.querySelector('.toast-message').textContent = this.cleanMessage(message);
     toast.querySelector('.toast-close').addEventListener('click', () => this.remove(toast));
 
     container.appendChild(toast);
