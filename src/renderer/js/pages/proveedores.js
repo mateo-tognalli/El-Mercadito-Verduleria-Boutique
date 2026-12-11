@@ -43,6 +43,32 @@ window.Pages.proveedores = {
     const isAdmin = App.isAdmin();
 
     return `
+      <style>
+        #proveedores-page {
+          padding-bottom: 14px;
+        }
+        #proveedores-page .table-toolbar {
+          padding: 11px 16px;
+        }
+        #proveedores-table th {
+          padding: 9px 14px;
+          font-size: 12px;
+          vertical-align: middle;
+        }
+        #proveedores-table tbody td {
+          padding: 8px 14px;
+          font-size: 14px;
+          vertical-align: middle;
+        }
+        #proveedores-table .table-actions .btn {
+          padding: 3px 7px;
+          min-height: 26px;
+        }
+        #proveedores-table .table-actions .btn svg {
+          width: 17px;
+          height: 17px;
+        }
+      </style>
       <div class="page-container" id="proveedores-page">
         <div class="page-header">
           <div class="page-header-left">
@@ -74,14 +100,21 @@ window.Pages.proveedores = {
                      placeholder="Buscar por razón social, contacto o CUIT...">
             </div>
           </div>
-          <table id="proveedores-table">
+          <table id="proveedores-table" style="width:100%; table-layout:fixed; border-collapse:collapse;">
+            <colgroup>
+              <col style="width:${isAdmin ? '32%' : '38%'};">
+              <col style="width:${isAdmin ? '24%' : '28%'};">
+              <col style="width:${isAdmin ? '16%' : '17%'};">
+              <col style="width:${isAdmin ? '16%' : '17%'};">
+              ${isAdmin ? '<col style="width:12%;">' : ''}
+            </colgroup>
             <thead>
               <tr>
-                <th>Razón Social</th>
-                <th>Contacto</th>
-                <th>Teléfono</th>
-                <th>CUIT</th>
-                ${isAdmin ? '<th class="text-right">Acciones</th>' : ''}
+                <th style="text-align:left; vertical-align:middle;">Razón Social</th>
+                <th style="text-align:left; vertical-align:middle;">Contacto</th>
+                <th style="text-align:left; vertical-align:middle;">Teléfono</th>
+                <th style="text-align:left; vertical-align:middle;">CUIT</th>
+                ${isAdmin ? '<th class="text-right" style="vertical-align:middle;">Acciones</th>' : ''}
               </tr>
             </thead>
             <tbody id="proveedores-tbody">
@@ -158,7 +191,7 @@ window.Pages.proveedores = {
     const esUltima = paginaActual >= totalPaginas;
 
     container.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:9px 14px; border-top:1px solid #cbd5e1;">
+      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:8px 14px; border-top:1px solid #cbd5e1;">
         <label for="proveedores-page-size" style="font-size:13px; font-weight:600; color:var(--text-secondary); white-space:nowrap;">
           N° de páginas
         </label>
@@ -301,13 +334,13 @@ window.Pages.proveedores = {
 
       tbody.innerHTML = proveedores.map((p) => `
         <tr>
-          <td class="font-bold">${App.escapeHtml(p.razon_social)}</td>
-          <td>${p.contacto ? App.escapeHtml(p.contacto) : '<span class="text-muted">—</span>'}</td>
-          <td>${p.telefono ? App.escapeHtml(p.telefono) : '<span class="text-muted">—</span>'}</td>
-          <td>${p.cuit ? `<span class="font-bold">${App.escapeHtml(p.cuit)}</span>` : '<span class="text-muted">—</span>'}</td>
+          <td class="font-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(p.razon_social)}">${App.escapeHtml(p.razon_social)}</td>
+          <td style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(p.contacto || '')}">${p.contacto ? App.escapeHtml(p.contacto) : '<span class="text-muted">—</span>'}</td>
+          <td style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.telefono ? App.escapeHtml(p.telefono) : '<span class="text-muted">—</span>'}</td>
+          <td style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${p.cuit ? `<span class="font-bold">${App.escapeHtml(p.cuit)}</span>` : '<span class="text-muted">—</span>'}</td>
           ${isAdmin ? `
-            <td class="text-right">
-              <div class="table-actions" style="justify-content:flex-end;">
+            <td class="text-right" style="white-space:nowrap;">
+              <div class="table-actions" style="display:inline-flex; align-items:center; justify-content:flex-end; gap:4px; margin:0;">
                 <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${p.id}" title="Editar">
                   ${App.icons.edit}
                 </button>

@@ -86,6 +86,32 @@ window.Pages.clientes = {
 
   render() {
     return `
+      <style>
+        #clientes-page {
+          padding-bottom: 14px;
+        }
+        #clientes-page .table-toolbar {
+          padding: 11px 16px;
+        }
+        #clientes-table th {
+          padding: 9px 14px;
+          font-size: 12px;
+          vertical-align: middle;
+        }
+        #clientes-table tbody td {
+          padding: 8px 14px;
+          font-size: 14px;
+          vertical-align: middle;
+        }
+        #clientes-table .table-actions .btn {
+          padding: 3px 7px;
+          min-height: 26px;
+        }
+        #clientes-table .table-actions .btn svg {
+          width: 17px;
+          height: 17px;
+        }
+      </style>
       <div class="page-container" id="clientes-page">
         <div class="page-header">
           <div class="page-header-left">
@@ -115,14 +141,21 @@ window.Pages.clientes = {
                      placeholder="Buscar por nombre, teléfono o CUIT...">
             </div>
           </div>
-          <table id="clientes-table">
+          <table id="clientes-table" style="width:100%; table-layout:fixed; border-collapse:collapse;">
+            <colgroup>
+              <col style="width:26%;">
+              <col style="width:16%;">
+              <col style="width:30%;">
+              <col style="width:16%;">
+              <col style="width:12%;">
+            </colgroup>
             <thead>
               <tr>
-                <th>Nombre</th>
-                <th>Teléfono</th>
-                <th>Dirección</th>
-                <th>CUIT/DNI</th>
-                <th class="text-right">Acciones</th>
+                <th style="text-align:left; vertical-align:middle;">Nombre</th>
+                <th style="text-align:left; vertical-align:middle;">Teléfono</th>
+                <th style="text-align:left; vertical-align:middle;">Dirección</th>
+                <th style="text-align:left; vertical-align:middle;">CUIT/DNI</th>
+                <th class="text-right" style="vertical-align:middle;">Acciones</th>
               </tr>
             </thead>
             <tbody id="clientes-tbody">
@@ -196,7 +229,7 @@ window.Pages.clientes = {
     const esUltima = paginaActual >= totalPaginas;
 
     container.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:9px 14px; border-top:1px solid #cbd5e1;">
+      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:8px 14px; border-top:1px solid #cbd5e1;">
         <label for="clientes-page-size" style="font-size:13px; font-weight:600; color:var(--text-secondary); white-space:nowrap;">
           N° de páginas
         </label>
@@ -340,12 +373,12 @@ window.Pages.clientes = {
         const nombreFormateado = this.capitalizarNombreCompleto(c.nombre);
         return `
           <tr>
-            <td class="font-bold">${App.escapeHtml(nombreFormateado)}</td>
-            <td>${c.telefono ? App.escapeHtml(c.telefono) : '<span class="text-muted">—</span>'}</td>
-            <td class="truncate" style="max-width:200px;">${c.direccion ? App.escapeHtml(c.direccion) : '<span class="text-muted">—</span>'}</td>
-            <td>${c.cuit_dni ? `<span class="font-bold">${App.escapeHtml(c.cuit_dni)}</span>` : '<span class="text-muted">—</span>'}</td>
-            <td class="text-right">
-              <div class="table-actions" style="justify-content:flex-end;">
+            <td class="font-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(nombreFormateado)}">${App.escapeHtml(nombreFormateado)}</td>
+            <td style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${c.telefono ? App.escapeHtml(c.telefono) : '<span class="text-muted">—</span>'}</td>
+            <td style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${App.escapeHtml(c.direccion || '')}">${c.direccion ? App.escapeHtml(c.direccion) : '<span class="text-muted">—</span>'}</td>
+            <td style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${c.cuit_dni ? `<span class="font-bold">${App.escapeHtml(c.cuit_dni)}</span>` : '<span class="text-muted">—</span>'}</td>
+            <td class="text-right" style="white-space:nowrap;">
+              <div class="table-actions" style="display:inline-flex; align-items:center; justify-content:flex-end; gap:4px; margin:0;">
                 <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${c.id}" title="Editar">
                   ${App.icons.edit}
                 </button>

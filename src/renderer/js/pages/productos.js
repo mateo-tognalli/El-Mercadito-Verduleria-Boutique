@@ -121,26 +121,28 @@ window.Pages.productos = {
     return `
       <style>
         #productos-page {
-          padding-top: 20px;
-          padding-bottom: 10px;
-        }
-        #productos-page .page-header {
-          margin-bottom: 16px;
+          padding-bottom: 14px;
         }
         #productos-page .table-toolbar {
           padding: 11px 16px;
         }
         #productos-table th {
           padding: 9px 14px;
+          font-size: 12px;
           vertical-align: middle;
         }
         #productos-table tbody td {
-          padding: 6.5px 14px;
+          padding: 8px 14px;
+          font-size: 14px;
           vertical-align: middle;
         }
         #productos-table .table-actions .btn {
           padding: 3px 7px;
           min-height: 26px;
+        }
+        #productos-table .table-actions .btn svg {
+          width: 17px;
+          height: 17px;
         }
       </style>
       <div class="page-container" id="productos-page">
@@ -179,13 +181,13 @@ window.Pages.productos = {
           </div>
           <table id="productos-table" style="width:100%; table-layout:fixed; border-collapse:collapse;">
             <colgroup>
-              <col style="width:15%;">
-              <col style="width:${isAdmin ? '27%' : '39%'};">
-              <col style="width:${isAdmin ? '17%' : '22%'};">
+              <col style="width:${isAdmin ? '14%' : '15%'};">
+              <col style="width:${isAdmin ? '26%' : '39%'};">
+              <col style="width:${isAdmin ? '17%' : '23%'};">
               ${isAdmin ? '<col style="width:11%;">' : ''}
-              <col style="width:12%;">
+              <col style="width:${isAdmin ? '12%' : '13%'};">
               <col style="width:10%;">
-              ${isAdmin ? '<col style="width:11%;">' : ''}
+              ${isAdmin ? '<col style="width:10%;">' : ''}
             </colgroup>
             <thead>
               <tr>
@@ -456,7 +458,7 @@ window.Pages.productos = {
         const nombreFormateado = this.normalizarNombreProducto(p.nombre);
 
         let stockBadgeStyle =
-          'display:inline-flex; align-items:center; justify-content:center; padding:2px 9px; border-radius:8px; font-size:12px; font-weight:700; white-space:nowrap; ';
+          'display:inline-flex; align-items:center; justify-content:center; padding:2px 10px; border-radius:8px; font-size:13px; font-weight:700; line-height:1.35; white-space:nowrap; ';
         if (stock <= 0) {
           stockBadgeStyle += 'background:rgba(220, 38, 38, 0.1); color:#dc2626; border:1px solid rgba(220, 38, 38, 0.28);';
         } else if (stock <= stockMin) {
