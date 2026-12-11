@@ -1,15 +1,17 @@
 // ============================================================
 // src/renderer/js/pages/clientes.js
-// CRUD de Clientes con validación de Nombre (sin números) y Teléfono/CUIT numéricos
+// CRUD de Clientes con paginación avanzada y validaciones
 // ============================================================
 
 window.Pages = window.Pages || {};
 
 window.Pages.clientes = {
   pagina: 1,
-  limite: 50,
+  limite: 10,
   busqueda: '',
+  _requestSeq: 0,
   _searchTimeout: null,
+  _unsubscribeCluster: null,
 
   soloDigitos(valor, maxLen = 20) {
     return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
@@ -84,7 +86,7 @@ window.Pages.clientes = {
 
   render() {
     return `
-      <div class="page-container">
+      <div class="page-container" id="clientes-page">
         <div class="page-header">
           <div class="page-header-left">
             <div class="page-header-icon">
@@ -113,7 +115,7 @@ window.Pages.clientes = {
                      placeholder="Buscar por nombre, teléfono o CUIT...">
             </div>
           </div>
-          <table>
+          <table id="clientes-table">
             <thead>
               <tr>
                 <th>Nombre</th>
@@ -136,7 +138,21 @@ window.Pages.clientes = {
   async init() {
     this.busqueda = '';
     this.pagina = 1;
+    this.limite = 10;
+
     await this.loadData();
+
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+    if (window.api?.cluster?.onDatosActualizados) {
+      this._unsubscribeCluster = window.api.cluster.onDatosActualizados((entity) => {
+        if (entity === 'clientes' || entity === 'all') {
+          this.loadData(null, false);
+        }
+      });
+    }
 
     document.getElementById('search-clientes').addEventListener('input', (e) => {
       clearTimeout(this._searchTimeout);
@@ -161,12 +177,138 @@ window.Pages.clientes = {
 
   destroy() {
     clearTimeout(this._searchTimeout);
+    this._requestSeq += 1;
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+  },
+
+  renderPagination(resultado) {
+    const container = document.getElementById('clientes-pagination');
+    if (!container) return;
+
+    const totalRegistros = Math.max(0, Number(resultado.total) || 0);
+    const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+    const paginaActual = Math.min(Math.max(1, Number(resultado.pagina) || this.pagina), totalPaginas);
+
+    const esPrimera = paginaActual <= 1;
+    const esUltima = paginaActual >= totalPaginas;
+
+    container.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:9px 14px; border-top:1px solid #cbd5e1;">
+        <label for="clientes-page-size" style="font-size:13px; font-weight:600; color:var(--text-secondary); white-space:nowrap;">
+          N° de páginas
+        </label>
+        <select id="clientes-page-size" class="form-select"
+                style="width:auto; min-width:66px; height:32px; padding:0 8px; font-size:13px;">
+          ${[10, 15, 20, 25, 30, 50]
+        .map((n) => `<option value="${n}" ${n === this.limite ? 'selected' : ''}>${n}</option>`)
+        .join('')}
+        </select>
+
+        <button type="button" class="btn btn-secondary btn-sm" id="cli-pag-btn-primera" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          « Primera
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="cli-pag-btn-anterior" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Anterior
+        </button>
+
+        <span style="font-size:13px; padding:0 6px; white-space:nowrap;">
+          Página <strong>${paginaActual}</strong> de <strong>${totalPaginas}</strong>
+          <span class="text-muted" style="font-size:12px;">(${totalRegistros} clientes)</span>
+        </span>
+
+        <input type="number" id="cli-pag-ir-input" class="form-input no-spin" min="1" max="${totalPaginas}"
+               placeholder="Pág." ${totalPaginas <= 1 ? 'disabled' : ''}
+               style="width:68px; height:32px; padding:0 8px; font-size:13px; text-align:center;">
+
+        <button type="button" class="btn btn-secondary btn-sm" id="cli-pag-btn-siguiente" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Siguiente
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="cli-pag-btn-ultima" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          Última »
+        </button>
+      </div>
+    `;
+
+    document.getElementById('clientes-page-size')?.addEventListener('change', (e) => {
+      this.limite = Number(e.target.value) || 10;
+      this.loadData(null, true);
+    });
+
+    document.getElementById('cli-pag-btn-primera')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina = 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('cli-pag-btn-anterior')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina -= 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('cli-pag-btn-siguiente')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina += 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('cli-pag-btn-ultima')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina = totalPaginas;
+        this.loadData();
+      }
+    });
+
+    const pageInput = document.getElementById('cli-pag-ir-input');
+    let ultimoInvalido = null;
+    const irAPagina = () => {
+      if (!pageInput || !pageInput.value.trim()) return;
+      const num = parseInt(pageInput.value, 10);
+      if (!Number.isFinite(num) || num < 1 || num > totalPaginas) {
+        if (ultimoInvalido !== pageInput.value) {
+          ultimoInvalido = pageInput.value;
+          Toast.warning(`Ingresá un número de página entre 1 y ${totalPaginas}.`);
+        }
+        return;
+      }
+      ultimoInvalido = null;
+      if (num !== this.pagina) {
+        this.pagina = num;
+        this.loadData();
+      }
+    };
+
+    pageInput?.addEventListener('input', () => {
+      ultimoInvalido = null;
+    });
+    pageInput?.addEventListener('keydown', (e) => {
+      if (['-', '+', '.', ',', 'e', 'E'].includes(e.key)) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        irAPagina();
+      }
+    });
+    pageInput?.addEventListener('change', irAPagina);
   },
 
   async loadData(busqueda = null, resetPagina = false) {
     if (busqueda !== null) this.busqueda = busqueda;
     if (resetPagina) this.pagina = 1;
 
+    const reqId = ++this._requestSeq;
     const isAdmin = App.isAdmin();
 
     try {
@@ -175,25 +317,26 @@ window.Pages.clientes = {
         pagina: this.pagina,
         limite: this.limite,
       });
-      const clientes = resultado.items;
+      if (reqId !== this._requestSeq) return;
+
+      const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+      if (this.pagina > totalPaginas) {
+        this.pagina = totalPaginas;
+        return this.loadData(null, false);
+      }
+
+      const clientes = resultado.items || [];
       const tbody = document.getElementById('clientes-tbody');
-      const pagEl = document.getElementById('clientes-pagination');
       if (!tbody) return;
 
-      if (pagEl) {
-        pagEl.innerHTML = App.paginationHTML(resultado);
-        App.bindPagination('clientes-pagination', (accion) => {
-          this.pagina += accion === 'next' ? 1 : -1;
-          this.loadData();
-        });
-      }
+      this.renderPagination(resultado);
 
       if (clientes.length === 0) {
         tbody.innerHTML = '<tr><td colspan="5" class="table-empty"><p>No se encontraron clientes</p></td></tr>';
         return;
       }
 
-      tbody.innerHTML = clientes.map(c => {
+      tbody.innerHTML = clientes.map((c) => {
         const nombreFormateado = this.capitalizarNombreCompleto(c.nombre);
         return `
           <tr>
@@ -217,7 +360,9 @@ window.Pages.clientes = {
         `;
       }).join('');
     } catch (error) {
-      Toast.error('Error al cargar clientes: ' + error.message);
+      if (reqId === this._requestSeq) {
+        Toast.error('Error al cargar clientes: ' + Toast.cleanMessage(error));
+      }
     }
   },
 
@@ -228,7 +373,7 @@ window.Pages.clientes = {
       try {
         data = await window.api.clientes.obtener(id);
       } catch (error) {
-        Toast.error('Error al cargar cliente: ' + error.message);
+        Toast.error('Error al cargar cliente: ' + Toast.cleanMessage(error));
         return;
       }
     }
@@ -303,7 +448,7 @@ window.Pages.clientes = {
           Modal.close();
           this.loadData();
         } catch (error) {
-          Toast.error(error.message);
+          Toast.error(Toast.cleanMessage(error));
           Modal.setLoading(false);
         }
       },
@@ -327,7 +472,7 @@ window.Pages.clientes = {
           Toast.success('Cliente eliminado.');
           this.loadData();
         } catch (error) {
-          Toast.error(error.message);
+          Toast.error(Toast.cleanMessage(error));
         }
       },
       'Eliminar'

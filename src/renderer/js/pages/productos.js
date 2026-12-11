@@ -119,7 +119,31 @@ window.Pages.productos = {
     const isAdmin = App.isAdmin();
 
     return `
-      <div class="page-container">
+      <style>
+        #productos-page {
+          padding-top: 20px;
+          padding-bottom: 10px;
+        }
+        #productos-page .page-header {
+          margin-bottom: 16px;
+        }
+        #productos-page .table-toolbar {
+          padding: 11px 16px;
+        }
+        #productos-table th {
+          padding: 9px 14px;
+          vertical-align: middle;
+        }
+        #productos-table tbody td {
+          padding: 6.5px 14px;
+          vertical-align: middle;
+        }
+        #productos-table .table-actions .btn {
+          padding: 3px 7px;
+          min-height: 26px;
+        }
+      </style>
+      <div class="page-container" id="productos-page">
         <div class="page-header">
           <div class="page-header-left">
             <div class="page-header-icon">
@@ -153,7 +177,7 @@ window.Pages.productos = {
                      placeholder="Buscar por nombre o escanear código de barras...">
             </div>
           </div>
-          <table style="width:100%; table-layout:fixed; border-collapse:collapse;">
+          <table id="productos-table" style="width:100%; table-layout:fixed; border-collapse:collapse;">
             <colgroup>
               <col style="width:15%;">
               <col style="width:${isAdmin ? '27%' : '39%'};">
@@ -285,7 +309,7 @@ window.Pages.productos = {
     const esUltima = paginaActual >= totalPaginas;
 
     container.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:9px 14px; border-top:1px solid #cbd5e1;">
+      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:8px 14px; border-top:1px solid #cbd5e1;">
         <label for="productos-page-size" style="font-size:13px; font-weight:600; color:var(--text-secondary); white-space:nowrap;">
           N° de páginas
         </label>
@@ -432,7 +456,7 @@ window.Pages.productos = {
         const nombreFormateado = this.normalizarNombreProducto(p.nombre);
 
         let stockBadgeStyle =
-          'display:inline-flex; align-items:center; justify-content:center; padding:3px 10px; border-radius:8px; font-size:12.5px; font-weight:700; white-space:nowrap; ';
+          'display:inline-flex; align-items:center; justify-content:center; padding:2px 9px; border-radius:8px; font-size:12px; font-weight:700; white-space:nowrap; ';
         if (stock <= 0) {
           stockBadgeStyle += 'background:rgba(220, 38, 38, 0.1); color:#dc2626; border:1px solid rgba(220, 38, 38, 0.28);';
         } else if (stock <= stockMin) {

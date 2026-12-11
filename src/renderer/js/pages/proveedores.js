@@ -1,15 +1,17 @@
 // ============================================================
 // src/renderer/js/pages/proveedores.js
-// CRUD de Proveedores con validación estricta de teléfono y CUIT
+// CRUD de Proveedores con paginación avanzada y validaciones
 // ============================================================
 
 window.Pages = window.Pages || {};
 
 window.Pages.proveedores = {
   pagina: 1,
-  limite: 50,
+  limite: 10,
   busqueda: '',
+  _requestSeq: 0,
   _searchTimeout: null,
+  _unsubscribeCluster: null,
 
   soloDigitos(valor, maxLen = 20) {
     return String(valor || '').replace(/\D/g, '').slice(0, maxLen);
@@ -41,7 +43,7 @@ window.Pages.proveedores = {
     const isAdmin = App.isAdmin();
 
     return `
-      <div class="page-container">
+      <div class="page-container" id="proveedores-page">
         <div class="page-header">
           <div class="page-header-left">
             <div class="page-header-icon">
@@ -72,7 +74,7 @@ window.Pages.proveedores = {
                      placeholder="Buscar por razón social, contacto o CUIT...">
             </div>
           </div>
-          <table>
+          <table id="proveedores-table">
             <thead>
               <tr>
                 <th>Razón Social</th>
@@ -96,8 +98,21 @@ window.Pages.proveedores = {
     const isAdmin = App.isAdmin();
     this.busqueda = '';
     this.pagina = 1;
+    this.limite = 10;
 
     await this.loadData();
+
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+    if (window.api?.cluster?.onDatosActualizados) {
+      this._unsubscribeCluster = window.api.cluster.onDatosActualizados((entity) => {
+        if (entity === 'proveedores' || entity === 'all') {
+          this.loadData(null, false);
+        }
+      });
+    }
 
     document.getElementById('search-proveedores').addEventListener('input', (e) => {
       clearTimeout(this._searchTimeout);
@@ -124,12 +139,138 @@ window.Pages.proveedores = {
 
   destroy() {
     clearTimeout(this._searchTimeout);
+    this._requestSeq += 1;
+    if (this._unsubscribeCluster) {
+      this._unsubscribeCluster();
+      this._unsubscribeCluster = null;
+    }
+  },
+
+  renderPagination(resultado) {
+    const container = document.getElementById('proveedores-pagination');
+    if (!container) return;
+
+    const totalRegistros = Math.max(0, Number(resultado.total) || 0);
+    const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+    const paginaActual = Math.min(Math.max(1, Number(resultado.pagina) || this.pagina), totalPaginas);
+
+    const esPrimera = paginaActual <= 1;
+    const esUltima = paginaActual >= totalPaginas;
+
+    container.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; padding:9px 14px; border-top:1px solid #cbd5e1;">
+        <label for="proveedores-page-size" style="font-size:13px; font-weight:600; color:var(--text-secondary); white-space:nowrap;">
+          N° de páginas
+        </label>
+        <select id="proveedores-page-size" class="form-select"
+                style="width:auto; min-width:66px; height:32px; padding:0 8px; font-size:13px;">
+          ${[10, 15, 20, 25, 30, 50]
+        .map((n) => `<option value="${n}" ${n === this.limite ? 'selected' : ''}>${n}</option>`)
+        .join('')}
+        </select>
+
+        <button type="button" class="btn btn-secondary btn-sm" id="prov-pag-btn-primera" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          « Primera
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="prov-pag-btn-anterior" ${esPrimera ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Anterior
+        </button>
+
+        <span style="font-size:13px; padding:0 6px; white-space:nowrap;">
+          Página <strong>${paginaActual}</strong> de <strong>${totalPaginas}</strong>
+          <span class="text-muted" style="font-size:12px;">(${totalRegistros} proveedores)</span>
+        </span>
+
+        <input type="number" id="prov-pag-ir-input" class="form-input no-spin" min="1" max="${totalPaginas}"
+               placeholder="Pág." ${totalPaginas <= 1 ? 'disabled' : ''}
+               style="width:68px; height:32px; padding:0 8px; font-size:13px; text-align:center;">
+
+        <button type="button" class="btn btn-secondary btn-sm" id="prov-pag-btn-siguiente" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 12px; white-space:nowrap;">
+          Siguiente
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="prov-pag-btn-ultima" ${esUltima ? 'disabled' : ''}
+                style="height:32px; padding:0 10px; white-space:nowrap;">
+          Última »
+        </button>
+      </div>
+    `;
+
+    document.getElementById('proveedores-page-size')?.addEventListener('change', (e) => {
+      this.limite = Number(e.target.value) || 10;
+      this.loadData(null, true);
+    });
+
+    document.getElementById('prov-pag-btn-primera')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina = 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('prov-pag-btn-anterior')?.addEventListener('click', () => {
+      if (this.pagina > 1) {
+        this.pagina -= 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('prov-pag-btn-siguiente')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina += 1;
+        this.loadData();
+      }
+    });
+
+    document.getElementById('prov-pag-btn-ultima')?.addEventListener('click', () => {
+      if (this.pagina < totalPaginas) {
+        this.pagina = totalPaginas;
+        this.loadData();
+      }
+    });
+
+    const pageInput = document.getElementById('prov-pag-ir-input');
+    let ultimoInvalido = null;
+    const irAPagina = () => {
+      if (!pageInput || !pageInput.value.trim()) return;
+      const num = parseInt(pageInput.value, 10);
+      if (!Number.isFinite(num) || num < 1 || num > totalPaginas) {
+        if (ultimoInvalido !== pageInput.value) {
+          ultimoInvalido = pageInput.value;
+          Toast.warning(`Ingresá un número de página entre 1 y ${totalPaginas}.`);
+        }
+        return;
+      }
+      ultimoInvalido = null;
+      if (num !== this.pagina) {
+        this.pagina = num;
+        this.loadData();
+      }
+    };
+
+    pageInput?.addEventListener('input', () => {
+      ultimoInvalido = null;
+    });
+    pageInput?.addEventListener('keydown', (e) => {
+      if (['-', '+', '.', ',', 'e', 'E'].includes(e.key)) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        irAPagina();
+      }
+    });
+    pageInput?.addEventListener('change', irAPagina);
   },
 
   async loadData(busqueda = null, resetPagina = false) {
     if (busqueda !== null) this.busqueda = busqueda;
     if (resetPagina) this.pagina = 1;
 
+    const reqId = ++this._requestSeq;
     const isAdmin = App.isAdmin();
     const colCount = isAdmin ? 5 : 4;
 
@@ -139,25 +280,26 @@ window.Pages.proveedores = {
         pagina: this.pagina,
         limite: this.limite,
       });
-      const proveedores = resultado.items;
+      if (reqId !== this._requestSeq) return;
+
+      const totalPaginas = Math.max(1, Number(resultado.totalPaginas) || 1);
+      if (this.pagina > totalPaginas) {
+        this.pagina = totalPaginas;
+        return this.loadData(null, false);
+      }
+
+      const proveedores = resultado.items || [];
       const tbody = document.getElementById('proveedores-tbody');
-      const pagEl = document.getElementById('proveedores-pagination');
       if (!tbody) return;
 
-      if (pagEl) {
-        pagEl.innerHTML = App.paginationHTML(resultado);
-        App.bindPagination('proveedores-pagination', (accion) => {
-          this.pagina += accion === 'next' ? 1 : -1;
-          this.loadData();
-        });
-      }
+      this.renderPagination(resultado);
 
       if (proveedores.length === 0) {
         tbody.innerHTML = `<tr><td colspan="${colCount}" class="table-empty"><p>No se encontraron proveedores</p></td></tr>`;
         return;
       }
 
-      tbody.innerHTML = proveedores.map(p => `
+      tbody.innerHTML = proveedores.map((p) => `
         <tr>
           <td class="font-bold">${App.escapeHtml(p.razon_social)}</td>
           <td>${p.contacto ? App.escapeHtml(p.contacto) : '<span class="text-muted">—</span>'}</td>
@@ -178,7 +320,9 @@ window.Pages.proveedores = {
         </tr>
       `).join('');
     } catch (error) {
-      Toast.error('Error al cargar proveedores: ' + error.message);
+      if (reqId === this._requestSeq) {
+        Toast.error('Error al cargar proveedores: ' + Toast.cleanMessage(error));
+      }
     }
   },
 
@@ -194,7 +338,7 @@ window.Pages.proveedores = {
       try {
         data = await window.api.proveedores.obtener(id);
       } catch (error) {
-        Toast.error('Error al cargar proveedor: ' + error.message);
+        Toast.error('Error al cargar proveedor: ' + Toast.cleanMessage(error));
         return;
       }
     }
@@ -268,7 +412,7 @@ window.Pages.proveedores = {
           Modal.close();
           this.loadData();
         } catch (error) {
-          Toast.error(error.message);
+          Toast.error(Toast.cleanMessage(error));
           Modal.setLoading(false);
         }
       },
@@ -291,7 +435,7 @@ window.Pages.proveedores = {
           Toast.success('Proveedor eliminado.');
           this.loadData();
         } catch (error) {
-          Toast.error(error.message);
+          Toast.error(Toast.cleanMessage(error));
         }
       },
       'Eliminar'

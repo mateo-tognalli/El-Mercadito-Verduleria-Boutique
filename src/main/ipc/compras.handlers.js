@@ -28,14 +28,14 @@ function registerComprasHandlers() {
 
     if (paginacion) {
       return await queryPaginada(
-        `SELECT * FROM v_compras${whereClause} ORDER BY fecha DESC`,
+        `SELECT * FROM v_compras${whereClause} ORDER BY fecha DESC, id DESC`,
         `SELECT COUNT(*) AS total FROM v_compras${whereClause}`,
         params,
         paginacion
       );
     }
 
-    const [rows] = await query(`SELECT * FROM v_compras${whereClause} ORDER BY fecha DESC`, params);
+    const [rows] = await query(`SELECT * FROM v_compras${whereClause} ORDER BY fecha DESC, id DESC`, params);
     return { items: rows, total: rows.length, pagina: 1, limite: rows.length, totalPaginas: 1 };
   });
 
